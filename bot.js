@@ -58,7 +58,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const BOT_VERSION = '3.12.0';
+const BOT_VERSION = '3.13.0';
 
 // ============================== CẤU HÌNH ==============================
 const CONFIG = {
@@ -369,7 +369,7 @@ function parseAddCommand(rawText, now) {
 // phải có mặt ở đây — thiếu là AI chen vào trả lời thay (đã gặp thật 2026-11-23: lệnh
 // "phiên bản" và "kiểm tra cập nhật" bị thư ký AI trả lời văn hoa thay vì chạy lệnh, v3.7.1 vá).
 function isRuleStrong(cmd) {
-  return ['help', 'list', 'briefing', 'done', 'delete', 'redue', 'remind', 'version', 'update', 'status', 'fx', 'weather', 'news', 'sohan_list', 'sohan_done', 'sohan_move', 'sohan_move_bad'].includes(cmd.type) || (cmd.type === 'add' && !!cmd.due) || (cmd.type === 'sohan_add' && !!cmd.dueEpoch);
+  return ['help', 'list', 'briefing', 'done', 'delete', 'redue', 'remind', 'version', 'update', 'status', 'fx', 'weather', 'news', 'sohan_list', 'sohan_done', 'sohan_move', 'sohan_move_bad', 'sohan_task'].includes(cmd.type) || (cmd.type === 'add' && !!cmd.due) || (cmd.type === 'sohan_add' && !!cmd.dueEpoch);
 }
 
 function parseCommandInner(rawText, now) {
@@ -406,6 +406,15 @@ function parseCommandInner(rawText, now) {
     return { type: 'sohan_done', keyword: text.slice(kwStart, kwStart + m[1].length).trim() };
   }
   {
+    // Việc KHÔNG hạn (v3.13): "bot, việc: <tên việc> [#thẻ]" — vào Sổ hạn với han_luc null.
+    const vm = f.match(/^viec\s*[:：]\s*/);
+    if (vm) {
+      const rawBody = text.slice(vm[0].length);
+      if (rawBody.trim()) {
+        const { text: clean, tuKhoa } = extractHashtags(rawBody);
+        if (clean) return { type: 'sohan_task', title: sohanCap(clean), tuKhoa };
+      }
+    }
     let sohanBody = null;
     const pm = f.match(/^(them han|ghi han|them so han)\b\s*[:：]?\s*/) || f.match(/^han\s*[:：]\s*/);
     if (pm) sohanBody = text.slice(pm[0].length);
@@ -637,6 +646,7 @@ function fmtSohanDue(epochSec) {
   return `${days[p.wd]}, ${pad(p.d)}/${pad(p.mo)}/${p.y} lúc ${pad(p.h)}:${pad(p.mi)}`;
 }
 function sohanRelLabel(item, nowMs) {
+  if (!item || item.han_luc === null || item.han_luc === undefined) return 'không có hạn';
   const diff = vnDayDiff(nowMs, Number(item.han_luc) * 1000);
   if (diff > 0) return `còn ${diff} ngày`;
   if (diff < 0) return `QUÁ HẠN ${-diff} ngày`;
@@ -693,27 +703,40 @@ function parseSohanDeadline(folded, now) {
   return { epochSec: vnEpochSec(date.y, date.mo, date.d, hh, mm), start, end };
 }
 function sohanCap(t) { t = String(t || '').trim(); return t ? t[0].toUpperCase() + t.slice(1) : ''; }
+// Tách #thẻ khỏi nội dung lệnh (v3.13) → { text, tuKhoa }: thẻ chuyển chữ
+// thường, bỏ '#', tối đa 6 thẻ, mỗi thẻ tối đa 30 ký tự, không trùng; phần
+// chữ còn lại giữ nguyên để bóc tên việc/hạn. Nền tảng chuẩn hoá lại lần nữa.
+function extractHashtags(s) {
+  const tags = [];
+  const text = String(s || '').replace(/#([^\s#,]+)/g, (m, t) => {
+    const tag = t.toLowerCase().slice(0, 30);
+    if (tag && !tags.includes(tag) && tags.length < 6) tags.push(tag);
+    return ' ';
+  }).replace(/\s{2,}/g, ' ').trim();
+  return { text, tuKhoa: tags.join(',') };
+}
+const sohanTagSuffix = (tuKhoa) => tuKhoa ? ` 🏷️ ${String(tuKhoa).split(',').filter(Boolean).map((t) => '#' + t).join(' ')}` : '';
 // Tách câu ghi hạn thành { type:'sohan_add', title, dueEpoch|null, rawBody }.
 // Ưu tiên dấu phân cách "—"/"–"/" - " (phần sau là thời hạn); không có thì bóc đoạn hạn
 // ngay trong câu và phần còn lại là tên việc.
 function parseSohanAdd(bodyOrig, now) {
-  const body = String(bodyOrig || '').trim();
+  const { text: body, tuKhoa } = extractHashtags(bodyOrig);
   let sepIdx = -1, sepLen = 0;
   for (const sep of [' — ', ' – ', ' - ']) { const i = body.lastIndexOf(sep); if (i > sepIdx) { sepIdx = i; sepLen = sep.length; } }
   if (sepIdx > 0) {
     const title = body.slice(0, sepIdx).trim();
     const p = parseSohanDeadline(foldVN(body.slice(sepIdx + sepLen)), now);
-    if (p) return { type: 'sohan_add', title: sohanCap(title), dueEpoch: p.epochSec, rawBody: body };
-    return { type: 'sohan_add', title: sohanCap(title) || sohanCap(body), dueEpoch: null, rawBody: body };
+    if (p) return { type: 'sohan_add', title: sohanCap(title), dueEpoch: p.epochSec, rawBody: body, tuKhoa };
+    return { type: 'sohan_add', title: sohanCap(title) || sohanCap(body), dueEpoch: null, rawBody: body, tuKhoa };
   }
   const p = parseSohanDeadline(foldVN(body), now);
   if (p) {
     let title = (body.slice(0, p.start) + ' ' + body.slice(p.end)).replace(/\s{2,}/g, ' ').trim().replace(/[\s,;:—–-]+$/, '').trim();
     const wm = foldVN(title).match(/\b(den han|han|truoc)\s*$/);
     if (wm) title = title.slice(0, title.length - wm[0].length).trim().replace(/[\s,;:]+$/, '').trim();
-    return { type: 'sohan_add', title: sohanCap(title), dueEpoch: p.epochSec, rawBody: body };
+    return { type: 'sohan_add', title: sohanCap(title), dueEpoch: p.epochSec, rawBody: body, tuKhoa };
   }
-  return { type: 'sohan_add', title: sohanCap(body), dueEpoch: null, rawBody: body };
+  return { type: 'sohan_add', title: sohanCap(body), dueEpoch: null, rawBody: body, tuKhoa };
 }
 
 // ---- Khớp từ khóa với tiêu đề hạn đang mở (không phân biệt hoa thường/dấu) ----
@@ -738,6 +761,7 @@ function matchSohanItems(items, keyword) {
 // Chỉ trả mốc mà khóa của nó CHƯA có trong cac_moc_da_nhac của hạn đó.
 function sohanMilestones(item, nowMs, opts = {}) {
   const out = [];
+  if (!item || item.han_luc === null || item.han_luc === undefined) return out; // việc không hạn: không nhắc
   const rec = new Set(item.cac_moc_da_nhac || []);
   const dueMs = Number(item.han_luc) * 1000;
   const D = vnDateStr(dueMs);
@@ -783,7 +807,7 @@ function sohanLine(it, nowMs) {
 function sohanBriefingSection(now) {
   if (!sohanCache.items) return null;
   const nowMs = +now;
-  const items = sohanCache.items;
+  const items = (sohanCache.items || []).filter((it) => it.han_luc !== null && it.han_luc !== undefined);
   const overdue = items.filter((it) => Number(it.han_luc) * 1000 < nowMs);
   const today = items.filter((it) => Number(it.han_luc) * 1000 >= nowMs && vnDayDiff(nowMs, Number(it.han_luc) * 1000) === 0);
   const soon = items.filter((it) => { const d = vnDayDiff(nowMs, Number(it.han_luc) * 1000); return Number(it.han_luc) * 1000 >= nowMs && d >= 1 && d <= 3; });
@@ -795,9 +819,19 @@ function sohanBriefingSection(now) {
   return parts.join('\n');
 }
 function sohanListText(items, nowMs) {
-  if (!items || !items.length) return '📒 Sổ hạn đang trống — chưa có hạn công việc nào đang mở.\nGhi hạn mới: “bot, hạn: <tên việc> — <thời hạn>”, ví dụ “bot, hạn: Nộp báo cáo — 24/11 17:00”.';
-  const lines = items.map((it, i) => `${i + 1}. ${fmtSohanDue(it.han_luc)} — ${it.tieu_de} (${sohanRelLabel(it, nowMs)})${it.nguoi_lien_quan ? `\n   👤 ${it.nguoi_lien_quan}` : ''}${it.ghi_chu ? `\n   📝 ${it.ghi_chu}` : ''}`);
-  return `📒 SỔ HẠN — ${items.length} hạn đang mở (gần nhất trước):\n${lines.join('\n')}`;
+  if (!items || !items.length) return '📒 Sổ hạn đang trống — chưa có việc nào đang mở.\nGhi hạn mới: “bot, hạn: <tên việc> — <thời hạn>”, ví dụ “bot, hạn: Nộp báo cáo — 24/11 17:00”.\nGhi việc không hạn: “bot, việc: <tên việc>”, ví dụ “bot, việc: Rà soát hồ sơ #kpi”.';
+  const deadlines = items.filter((it) => it.han_luc !== null && it.han_luc !== undefined);
+  const tasks = items.filter((it) => it.han_luc === null || it.han_luc === undefined);
+  const parts = [];
+  if (deadlines.length) {
+    const lines = deadlines.map((it, i) => `${i + 1}. ${fmtSohanDue(it.han_luc)} — ${it.tieu_de} (${sohanRelLabel(it, nowMs)})${sohanTagSuffix(it.tu_khoa)}${it.nguoi_lien_quan ? `\n   👤 ${it.nguoi_lien_quan}` : ''}${it.ghi_chu ? `\n   📝 ${it.ghi_chu}` : ''}`);
+    parts.push(`📒 SỔ HẠN — ${deadlines.length} hạn đang mở (gần nhất trước):\n${lines.join('\n')}`);
+  }
+  if (tasks.length) {
+    const lines = tasks.map((it, i) => `${i + 1}. ${it.tieu_de}${sohanTagSuffix(it.tu_khoa)}${it.nguoi_lien_quan ? `\n   👤 ${it.nguoi_lien_quan}` : ''}${it.ghi_chu ? `\n   📝 ${it.ghi_chu}` : ''}`);
+    parts.push(`📋 VIỆC KHÔNG HẠN — ${tasks.length} việc đang mở:\n${lines.join('\n')}`);
+  }
+  return parts.join('\n\n');
 }
 
 // ---- Chờ xác nhận / chờ chọn (tối giản, theo chat+người gửi, hết hạn sau 5 phút) ----
@@ -830,9 +864,9 @@ async function handleSohanPending(text, chatId, fromName, userId) {
     if (pend.kind === 'confirm_add') {
       if (/^(dong y|ok|oke|xac nhan|dong y luu|luu di)$/.test(f)) {
         sohanPending.delete(key);
-        const item = await sohanCreate({ tieu_de: pend.title, han_luc: pend.han_luc });
+        const item = await sohanCreate({ tieu_de: pend.title, han_luc: pend.han_luc, tu_khoa: pend.tuKhoa || '' });
         sohanCache = { at: 0, items: null };
-        await send(chatId, `✅ Đã ghi vào Sổ hạn: ${(item && item.tieu_de) || pend.title}\n⏰ Hạn: ${fmtSohanDue((item && item.han_luc) || pend.han_luc)}`);
+        await send(chatId, `✅ Đã ghi vào Sổ hạn: ${(item && item.tieu_de) || pend.title}${sohanTagSuffix((item && item.tu_khoa) || pend.tuKhoa)}\n⏰ Hạn: ${fmtSohanDue((item && item.han_luc) || pend.han_luc)}`);
         return true;
       }
       if (isCancel) { sohanPending.delete(key); await send(chatId, 'Đã hủy — hạn này không được ghi vào Sổ hạn.'); return true; }
@@ -847,10 +881,10 @@ async function handleSohanPending(text, chatId, fromName, userId) {
       sohanPending.delete(key);
       if (pend.kind === 'choose_done') {
         await sohanDone(pick.id);
-        await send(chatId, `🎉 Đã đóng việc trong Sổ hạn: ${pick.tieu_de} (hạn ${fmtSohanDue(pick.han_luc)}).`);
+        await send(chatId, `🎉 Đã đóng việc trong Sổ hạn: ${pick.tieu_de} ${sohanDueSuffix(pick)}.`);
       } else {
         const item = await sohanMove(pick.id, pend.newEpoch);
-        await send(chatId, `✅ Đã dời hạn “${pick.tieu_de}”: ${fmtSohanDue(pick.han_luc)} → ${fmtSohanDue((item && item.han_luc) || pend.newEpoch)}.`);
+        await send(chatId, `✅ Đã dời hạn “${pick.tieu_de}”: ${pick.han_luc !== null && pick.han_luc !== undefined ? fmtSohanDue(pick.han_luc) : 'không có hạn'} → ${fmtSohanDue((item && item.han_luc) || pend.newEpoch)}.`);
       }
       sohanCache = { at: 0, items: null };
       return true;
@@ -880,8 +914,9 @@ Câu của người dùng: "${String(text).replace(/"/g, '“')}"`;
   } catch (e) { console.error('[Sổ hạn] AI bóc hạn lỗi:', e.message); return null; }
 }
 function sohanNumberedList(items, nowMs) {
-  return items.map((it, i) => `${i + 1}. ${it.tieu_de} — ⏰ ${fmtSohanDue(it.han_luc)} (${sohanRelLabel(it, nowMs)})`).join('\n');
+  return items.map((it, i) => `${i + 1}. ${it.tieu_de} — ${it.han_luc !== null && it.han_luc !== undefined ? `⏰ ${fmtSohanDue(it.han_luc)} (${sohanRelLabel(it, nowMs)})` : 'không có hạn'}`).join('\n');
 }
+const sohanDueSuffix = (it) => (it && it.han_luc !== null && it.han_luc !== undefined) ? `(hạn ${fmtSohanDue(it.han_luc)})` : '(việc không hạn)';
 async function handleSohanCommand(cmd, chatId, fromName, userId, rawText, now) {
   const key = sohanPKey(chatId, userId);
   try {
@@ -893,18 +928,25 @@ async function handleSohanCommand(cmd, chatId, fromName, userId, rawText, now) {
         await send(chatId, sohanListText(items, +now));
         return;
       }
+      case 'sohan_task': {
+        if (!cmd.title) { await send(chatId, 'Anh/chị muốn ghi việc gì? Ví dụ: “bot, việc: Rà soát hồ sơ #kpi”.'); return; }
+        const item = await sohanCreate({ tieu_de: cmd.title, han_luc: null, tu_khoa: cmd.tuKhoa || '' });
+        sohanCache = { at: 0, items: null };
+        await send(chatId, `✅ Đã ghi việc vào Sổ hạn: ${(item && item.tieu_de) || cmd.title}${sohanTagSuffix((item && item.tu_khoa) || cmd.tuKhoa)}\nViệc không có hạn chót — chỉ theo dõi và tính KPI cuối tháng.\nXem sổ: “bot, sổ hạn”. Xong việc thì báo: “xong <từ khóa>”.`);
+        return;
+      }
       case 'sohan_add': {
         if (!cmd.title) { await send(chatId, 'Anh/chị muốn ghi hạn cho việc gì? Ví dụ: “bot, hạn: Nộp báo cáo — 24/11 17:00”.'); return; }
         if (cmd.dueEpoch) {
-          const item = await sohanCreate({ tieu_de: cmd.title, han_luc: cmd.dueEpoch });
+          const item = await sohanCreate({ tieu_de: cmd.title, han_luc: cmd.dueEpoch, tu_khoa: cmd.tuKhoa || '' });
           sohanCache = { at: 0, items: null };
-          await send(chatId, `✅ Đã ghi vào Sổ hạn: ${(item && item.tieu_de) || cmd.title}\n⏰ Hạn: ${fmtSohanDue((item && item.han_luc) || cmd.dueEpoch)}\nXem sổ: “bot, sổ hạn”. Xong việc thì báo: “xong <từ khóa>”.`);
+          await send(chatId, `✅ Đã ghi vào Sổ hạn: ${(item && item.tieu_de) || cmd.title}${sohanTagSuffix((item && item.tu_khoa) || cmd.tuKhoa)}\n⏰ Hạn: ${fmtSohanDue((item && item.han_luc) || cmd.dueEpoch)}\nXem sổ: “bot, sổ hạn”. Xong việc thì báo: “xong <từ khóa>”.`);
           return;
         }
         // Bộ xác định không bóc được → nhờ AI, rồi HỎI LẠI xác nhận (chưa lưu).
         const aiRes = AI_KEY ? await aiParseSohan(rawText, now) : null;
         if (aiRes) {
-          setSohanPending(key, { kind: 'confirm_add', title: aiRes.tieu_de, han_luc: aiRes.han_luc });
+          setSohanPending(key, { kind: 'confirm_add', title: aiRes.tieu_de, han_luc: aiRes.han_luc, tuKhoa: cmd.tuKhoa || '' });
           await send(chatId, `Em chưa chắc về thời hạn trong câu này — em hiểu như sau, anh/chị xác nhận giúp em:\n📌 ${aiRes.tieu_de}\n⏰ Hạn: ${fmtSohanDue(aiRes.han_luc)}\nTrả lời “đồng ý” để lưu vào Sổ hạn, “hủy” để bỏ qua (em chờ tối đa 5 phút).`);
           return;
         }
@@ -923,7 +965,7 @@ async function handleSohanCommand(cmd, chatId, fromName, userId, rawText, now) {
         }
         await sohanDone(ms[0].id);
         sohanCache = { at: 0, items: null };
-        await send(chatId, `🎉 Đã đóng việc trong Sổ hạn: ${ms[0].tieu_de} (hạn ${fmtSohanDue(ms[0].han_luc)}). Cảm ơn anh/chị!`);
+        await send(chatId, `🎉 Đã đóng việc trong Sổ hạn: ${ms[0].tieu_de} ${sohanDueSuffix(ms[0])}. Cảm ơn anh/chị!`);
         return;
       }
       case 'sohan_move_bad': {
@@ -942,7 +984,7 @@ async function handleSohanCommand(cmd, chatId, fromName, userId, rawText, now) {
         }
         const item = await sohanMove(ms[0].id, cmd.dueEpoch);
         sohanCache = { at: 0, items: null };
-        await send(chatId, `✅ Đã dời hạn “${ms[0].tieu_de}”: ${fmtSohanDue(ms[0].han_luc)} → ${fmtSohanDue((item && item.han_luc) || cmd.dueEpoch)}.`);
+        await send(chatId, `✅ Đã dời hạn “${ms[0].tieu_de}”: ${ms[0].han_luc !== null && ms[0].han_luc !== undefined ? fmtSohanDue(ms[0].han_luc) : 'không có hạn'} → ${fmtSohanDue((item && item.han_luc) || cmd.dueEpoch)}.`);
         return;
       }
       default: return;
@@ -2276,7 +2318,7 @@ const HELP = `Cách dùng Bot Báo việc:
 • Giao cho người khác: “bot, ghi việc giao cho anh Tùng: Kiểm tra máy in, hạn mai 9h”
 • Xem việc: “bot, việc”
 • Bản tin sáng: mỗi sáng thứ 2–6 lúc 07:45 bot tự gửi việc đến hạn hôm nay + việc quá hạn; gọi “bot, việc hôm nay” để xem ngay lúc nào cũng được
-• SỔ HẠN CÔNG VIỆC (hạn lưu trên nền tảng Mặt trận số): ghi hạn “bot, hạn: Nộp báo cáo — 24/11 17:00” (không ghi giờ thì hạn 23:59 ngày đó); xem sổ “bot, sổ hạn”; đóng việc “xong nộp báo cáo”; dời hạn “dời hạn nộp báo cáo sang 28/11”. Bot tự nhắc sáng theo mốc còn 3 ngày / còn 1 ngày / hết hạn hôm nay / quá hạn mỗi ngày, nhắc thêm trước hạn ~3 giờ, và bản tin sáng có mục hạn hôm nay/sắp tới
+• SỔ HẠN CÔNG VIỆC (lưu trên nền tảng Mặt trận số): ghi hạn “bot, hạn: Nộp báo cáo — 24/11 17:00” (không ghi giờ thì hạn 23:59 ngày đó); ghi VIỆC KHÔNG HẠN “bot, việc: Rà soát hồ sơ” (chỉ theo dõi, tính KPI cuối tháng, bot không nhắc); gắn từ khóa bằng #thẻ ở cuối câu, ví dụ “… #kpi” để cuối tháng lọc tính KPI; xem sổ “bot, sổ hạn”; đóng việc “xong nộp báo cáo”; dời hạn “dời hạn nộp báo cáo sang 28/11”. Bot tự nhắc sáng theo mốc còn 3 ngày / còn 1 ngày / hết hạn hôm nay / quá hạn mỗi ngày, nhắc thêm trước hạn ~3 giờ, và bản tin sáng có mục hạn hôm nay/sắp tới
 • Xong việc: “bot, xong 2” (số theo danh sách)
 • Đổi hạn: “bot, sửa hạn 2 sang thứ 3 tuần sau” — viết: “bot, sửa hạn 2 thứ 3”
 • Xóa việc: “bot, xóa 2”
@@ -2547,4 +2589,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(e); process.exit(1); });
-module.exports = { foldVN, parseDeadline, parseCommand, parseAddCommand, parseSohanDeadline, parseSohanAdd, matchSohanItems, sohanMilestones, chooseSohanReminders, fmtSohanDue, vnDateStr, vnDayDiff, sohanListText, sohanBriefingSection, setSohanCache, loadSohanConfig, setSohanTestDeps, sohanGetOpen, sohanCreate, sohanDone, sohanMove, sohanReminded, sohanReminderTick, isOffice, prevOfficeTime, nextOfficeTime, planReminders, extractUpdates, normName, findUserByName, isStartCommand, parseAiJson, stripHtml, parseBingResults, parseDdgResults, parseGoogleNews, parsePostCommand, findSharedLink, briefingText, morningBriefingTick, detectRecur, advanceDue, watchdogDecision, BOT_VERSION, cmpVersion, validManifest, sha256hex, isFailedVersion, handleViaAI, parseFxXml, fxText, fxCodeOf, wmoText, weatherText, parseNewsItems, newsText, isLookupQuestion, isRuleStrong, enqueueChatWork, store, CONFIG };
+module.exports = { foldVN, parseDeadline, parseCommand, parseAddCommand, parseSohanDeadline, parseSohanAdd, extractHashtags, matchSohanItems, sohanMilestones, chooseSohanReminders, fmtSohanDue, vnDateStr, vnDayDiff, sohanListText, sohanBriefingSection, setSohanCache, loadSohanConfig, setSohanTestDeps, sohanGetOpen, sohanCreate, sohanDone, sohanMove, sohanReminded, sohanReminderTick, isOffice, prevOfficeTime, nextOfficeTime, planReminders, extractUpdates, normName, findUserByName, isStartCommand, parseAiJson, stripHtml, parseBingResults, parseDdgResults, parseGoogleNews, parsePostCommand, findSharedLink, briefingText, morningBriefingTick, detectRecur, advanceDue, watchdogDecision, BOT_VERSION, cmpVersion, validManifest, sha256hex, isFailedVersion, handleViaAI, parseFxXml, fxText, fxCodeOf, wmoText, weatherText, parseNewsItems, newsText, isLookupQuestion, isRuleStrong, enqueueChatWork, store, CONFIG };

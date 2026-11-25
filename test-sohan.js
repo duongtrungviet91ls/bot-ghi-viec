@@ -3,7 +3,7 @@
 // ghi hạn, khớp từ khóa đóng việc, chọn mốc nhắc + chống trùng, và lớp gọi API với
 // fetch GIẢ LẬP (không gọi mạng thật, không token thật). Chạy: node test-sohan.js
 const assert = require('assert');
-const { foldVN, parseCommand, parseSohanDeadline, parseSohanAdd, matchSohanItems, sohanMilestones, chooseSohanReminders, fmtSohanDue, vnDateStr, sohanListText, sohanBriefingSection, setSohanCache, loadSohanConfig, setSohanTestDeps, sohanGetOpen, sohanCreate, sohanDone, sohanMove, sohanReminded } = require('./bot.js');
+const { foldVN, parseCommand, parseSohanDeadline, parseSohanAdd, extractHashtags, matchSohanItems, sohanMilestones, chooseSohanReminders, fmtSohanDue, vnDateStr, sohanListText, sohanBriefingSection, setSohanCache, loadSohanConfig, setSohanTestDeps, sohanGetOpen, sohanCreate, sohanDone, sohanMove, sohanReminded } = require('./bot.js');
 
 let passed = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); passed++; };
@@ -131,3 +131,45 @@ setSohanCache(null);
 
   console.log(`✅ test-sohan: ${passed} kiểm thử đạt.`);
 })().catch((e) => { console.error(e); process.exit(1); });
+
+// --- v3.13: việc không hạn + #từ khóa ---
+{
+  const h1 = extractHashtags('Rà soát hồ sơ #KPI #ChuyenDoiSo');
+  eq(h1.text, 'Rà soát hồ sơ', 'hashtag: tách thẻ khỏi tên việc');
+  eq(h1.tuKhoa, 'kpi,chuyendoiso', 'hashtag: chuẩn hoá chữ thường, nối phẩy');
+  const h2 = extractHashtags('Việc #kpi #kpi #kpi2');
+  eq(h2.tuKhoa, 'kpi,kpi2', 'hashtag: bỏ trùng');
+  eq(extractHashtags('Việc không thẻ').tuKhoa, '', 'hashtag: không thẻ → rỗng');
+
+  const ct = parseCommand('bot, việc: Rà soát hồ sơ #kpi', NOW);
+  eq(ct.type, 'sohan_task', 'lệnh bot, việc: → sohan_task');
+  eq(ct.title, 'Rà soát hồ sơ', 'sohan_task: tiêu đề sạch thẻ');
+  eq(ct.tuKhoa, 'kpi', 'sohan_task: mang tuKhoa');
+  const ct2 = parseCommand('bot, việc: Đọc tài liệu', NOW);
+  eq(ct2.type, 'sohan_task', 'việc không thẻ vẫn là sohan_task');
+  eq(ct2.tuKhoa, '', 'sohan_task không thẻ → tuKhoa rỗng');
+
+  const ca = parseSohanAdd('Nộp báo cáo — 24/11 17:00 #kpi', NOW);
+  eq(ca.type, 'sohan_add', 'hạn kèm thẻ vẫn là sohan_add');
+  eq(ca.title, 'Nộp báo cáo', 'sohan_add: thẻ không dính vào tiêu đề');
+  eq(ca.tuKhoa, 'kpi', 'sohan_add: tách được thẻ sau thời hạn');
+  ok(ca.dueEpoch, 'sohan_add: vẫn bóc được hạn khi có thẻ');
+
+  const taskItem = { id: 't1', tieu_de: 'Việc không hạn', han_luc: null, tu_khoa: 'kpi', cac_moc_da_nhac: [] };
+  eq(sohanMilestones(taskItem, +NOW, { morning: true, soon: true }).length, 0, 'việc không hạn: không mốc nhắc nào');
+  eq(chooseSohanReminders([taskItem], +NOW, true).length, 0, 'việc không hạn: chooseSohanReminders bỏ qua');
+  const mixed = sohanListText([
+    { id: 'd1', tieu_de: 'Hạn mẫu', han_luc: vn(2026, 11, 24, 17, 0), tu_khoa: '' },
+    taskItem,
+  ], +NOW);
+  ok(mixed.includes('SỔ HẠN'), 'danh sách: có phần hạn');
+  ok(mixed.includes('VIỆC KHÔNG HẠN'), 'danh sách: có phần việc không hạn');
+  ok(mixed.includes('#kpi'), 'danh sách: hiện thẻ của việc');
+  ok(!mixed.includes('1970'), 'danh sách: việc không hạn không bị diễn giải thành năm 1970');
+  setSohanCache([taskItem]);
+  const brief = sohanBriefingSection(NOW);
+  ok(brief === null || !brief.includes('Việc không hạn'), 'bản tin sáng: việc không hạn không lọt vào mục hạn/quá hạn');
+  eq(matchSohanItems([taskItem], 'rà soát').length, 0, 'khớp từ khóa: tiêu đề khác không khớp');
+  eq(matchSohanItems([taskItem], 'không hạn').length, 1, 'khớp từ khóa: việc không hạn khớp để đóng việc');
+  console.log(`✅ test-sohan v3.13 bổ sung: ${passed} kiểm thử tích lũy đạt.`);
+}
