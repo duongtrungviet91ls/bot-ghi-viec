@@ -58,7 +58,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const BOT_VERSION = '3.13.0';
+const BOT_VERSION = '3.14.0';
 
 // ============================== CẤU HÌNH ==============================
 const CONFIG = {
@@ -759,9 +759,16 @@ function matchSohanItems(items, keyword) {
 // DUE (hết hạn hôm nay), OD (đã quá hạn, nhắc MỖI NGÀY nên khóa chứa ngày gửi).
 // SOON: còn mở, chưa quá hạn và chỉ còn ≤3 giờ — kiểm ở mọi nhịp.
 // Chỉ trả mốc mà khóa của nó CHƯA có trong cac_moc_da_nhac của hạn đó.
+// Sự kiện cố định (#sukien: họp, tập huấn) qua giờ là khép lại — máy chủ tự
+// đóng khi đọc danh sách mở; phía bot cũng loại khỏi nhắc quá hạn/bản tin để
+// đệm cũ không làm nó bị nhắc lại hôm sau. Việc KPI quá hạn vẫn nhắc mỗi ngày.
+function sohanIsFixedEvent(item) {
+  return String((item && item.tu_khoa) || '').split(',').map((t) => t.trim()).includes('sukien');
+}
 function sohanMilestones(item, nowMs, opts = {}) {
   const out = [];
   if (!item || item.han_luc === null || item.han_luc === undefined) return out; // việc không hạn: không nhắc
+  if (sohanIsFixedEvent(item) && Number(item.han_luc) * 1000 < nowMs) return out; // sự kiện đã qua: không nhắc nữa
   const rec = new Set(item.cac_moc_da_nhac || []);
   const dueMs = Number(item.han_luc) * 1000;
   const D = vnDateStr(dueMs);
@@ -807,7 +814,8 @@ function sohanLine(it, nowMs) {
 function sohanBriefingSection(now) {
   if (!sohanCache.items) return null;
   const nowMs = +now;
-  const items = (sohanCache.items || []).filter((it) => it.han_luc !== null && it.han_luc !== undefined);
+  const items = (sohanCache.items || []).filter((it) => it.han_luc !== null && it.han_luc !== undefined
+    && !(sohanIsFixedEvent(it) && Number(it.han_luc) * 1000 < nowMs));
   const overdue = items.filter((it) => Number(it.han_luc) * 1000 < nowMs);
   const today = items.filter((it) => Number(it.han_luc) * 1000 >= nowMs && vnDayDiff(nowMs, Number(it.han_luc) * 1000) === 0);
   const soon = items.filter((it) => { const d = vnDayDiff(nowMs, Number(it.han_luc) * 1000); return Number(it.han_luc) * 1000 >= nowMs && d >= 1 && d <= 3; });

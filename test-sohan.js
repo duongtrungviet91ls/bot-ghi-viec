@@ -171,5 +171,18 @@ setSohanCache(null);
   ok(brief === null || !brief.includes('Việc không hạn'), 'bản tin sáng: việc không hạn không lọt vào mục hạn/quá hạn');
   eq(matchSohanItems([taskItem], 'rà soát').length, 0, 'khớp từ khóa: tiêu đề khác không khớp');
   eq(matchSohanItems([taskItem], 'không hạn').length, 1, 'khớp từ khóa: việc không hạn khớp để đóng việc');
+  // v3.14: sự kiện cố định (#sukien) qua giờ không bị nhắc quá hạn/bản tin;
+  // việc KPI quá hạn vẫn nhắc mỗi ngày; sự kiện sắp tới vẫn được nhắc trước.
+  const evPast = { id: 'e1', tieu_de: 'Tập huấn hôm qua', han_luc: vn(2026, 11, 15, 17, 0), tu_khoa: 'sukien', cac_moc_da_nhac: [] };
+  eq(sohanMilestones(evPast, M8, { morning: true }).length, 0, 'sự kiện đã qua: không mốc OD');
+  eq(chooseSohanReminders([evPast], M8, true).length, 0, 'sự kiện đã qua: chooseSohanReminders bỏ qua');
+  const kpiOver = { id: 'k1', tieu_de: 'Báo cáo quá hạn', han_luc: vn(2026, 11, 15, 17, 0), tu_khoa: 'kpi,bao-cao', cac_moc_da_nhac: [] };
+  eq(JSON.stringify(sohanMilestones(kpiOver, M8, { morning: true })), JSON.stringify([{ kind: 'OD', key: 'OD@2026-11-15:2026-11-16' }]), 'việc KPI quá hạn: vẫn OD nhắc hôm sau');
+  const evSoon = { id: 'e2', tieu_de: 'Họp ngày mai', han_luc: vn(2026, 11, 17, 9, 0), tu_khoa: 'sukien', cac_moc_da_nhac: [] };
+  ok(sohanMilestones(evSoon, M8, { morning: true }).some((x) => x.kind === 'T1'), 'sự kiện sắp tới: vẫn nhắc trước 1 ngày');
+  setSohanCache([evPast, kpiOver]);
+  const brief2 = sohanBriefingSection(new Date(M8));
+  ok(brief2.includes('Báo cáo quá hạn') && !brief2.includes('Tập huấn hôm qua'), 'bản tin sáng: chỉ việc KPI quá hạn, không sự kiện đã qua');
+  setSohanCache(null);
   console.log(`✅ test-sohan v3.13 bổ sung: ${passed} kiểm thử tích lũy đạt.`);
 }
