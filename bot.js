@@ -58,7 +58,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const BOT_VERSION = '3.14.0';
+const BOT_VERSION = '3.14.1';
 
 // ============================== CẤU HÌNH ==============================
 const CONFIG = {
@@ -1013,6 +1013,11 @@ async function sohanBroadcast(text) {
 }
 async function sohanMarkAll(picks) {
   for (const pk of picks) {
+    // Ghi vao dem cuc bo NGAY: dem chi lam moi toi da 5 phut/lan, khong ghi
+    // thi nhip nhac moi phut lai chon trung moc SOON va gui lap lai lien tuc
+    // (loi bao 3 lan trong thoi gian ngan, 11/12/2026).
+    if (!Array.isArray(pk.item.cac_moc_da_nhac)) pk.item.cac_moc_da_nhac = [];
+    if (!pk.item.cac_moc_da_nhac.includes(pk.key)) pk.item.cac_moc_da_nhac.push(pk.key);
     try { await sohanReminded(pk.item.id, pk.key); } catch (e) { console.error('[Sổ hạn] Ghi mốc nhắc lỗi:', e.message); }
   }
 }
@@ -1024,7 +1029,14 @@ async function sohanMarkAll(picks) {
 // tin bị lỡ (bot khởi động muộn), và bị chặn hẳn nếu bản tin đã ghi mốc hôm nay. Ngày không
 // làm việc (không có bản tin) thì lượt sáng chạy thẳng 07:30–08:30 tại đây. Như vậy không
 // bao giờ có hai tin sáng trùng nội dung.
+let sohanTickRunning = false;
 async function sohanReminderTick(now) {
+  if (sohanTickRunning) return; // nhip truoc chua xong thi bo qua, tranh gui trung
+  sohanTickRunning = true;
+  try { await sohanReminderTickInner(now); }
+  finally { sohanTickRunning = false; }
+}
+async function sohanReminderTickInner(now) {
   const nowMs = +now;
   let items = sohanCache.items;
   if (!items || Date.now() - sohanCache.at > 5 * 60 * 1000) {
