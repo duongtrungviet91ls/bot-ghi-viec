@@ -72,7 +72,10 @@
     if (next.active && result && (result.ok || result.reason === 'duplicate') && t.mttq && !next.mttqResult && !job.mttqTabOpened && !mRunning) {
       await patchJob({ mttqTabOpened: true, startedAt: Date.now() });
       await log('Zalo OA xong — tự mở tab cổng MTTQ để đăng tiếp…');
-      try { await sendMsg({ type: 'OPEN_OR_FOCUS_TAB', url: 'https://mttq.langson.gov.vn/page/CMS/Article/list' }); } catch (e) {}
+      try {
+        const r = await sendMsg({ type: 'OPEN_OR_FOCUS_TAB', url: 'https://mttq.langson.gov.vn/page/CMS/Article/list' });
+        if (r && r.ok) await log('Tab cổng MTTQ: ' + (r.reused ? (r.reloaded ? 'dùng lại tab cũ + tải lại trang' : 'dùng lại tab cũ') : 'mở tab nền mới') + ' — chờ chặng cổng bắt đầu (background có canh tự mở lại nếu treo).');
+      } catch (e) {}
     }
   }
 
@@ -658,6 +661,7 @@
   // ---------- luồng chính ----------
   async function runZalo() {
     if (window.__zaloRunning) return;
+    let hbTimer = null; // nhịp tim runner (v2.43) — background dựa vào đây để biết chặng còn sống
     const { job } = await chrome.storage.local.get(['job']);
     if (!job || !job.active) return;
     const targets = job.targets || {};
@@ -695,6 +699,17 @@
     await patchJob({});
     myJobId = job.jobId || null;
     window.__zaloRunning = true;
+    // Nhịp tim mỗi 20 giây (v2.43): background canh bàn giao coi nhịp tim cũ hơn 3 phút
+    // là chặng đã chết/treo để tự mở lại tab — đang chạy thật thì không bị nhắc oan.
+    hbTimer = setInterval(async () => {
+      try {
+        const { job: j2 } = await chrome.storage.local.get(['job']);
+        if (j2 && j2.active && j2.runners && j2.runners.zalo && j2.runners.zalo.id === RUNNER_ID) {
+          j2.runners.zalo.at = Date.now();
+          await chrome.storage.local.set({ job: j2 });
+        }
+      } catch (e) {}
+    }, 20000);
     ensureOverlay();
     await replayLog();
 
@@ -842,9 +857,30 @@
         await log('✖ LỖI: ' + (e && e.message || e));
       }
     } finally {
+      if (hbTimer) clearInterval(hbTimer);
       window.__zaloRunning = false;
     }
   }
+
+  // ----- Tự kiểm tra lại khi tới lượt (v2.43) -----
+  // Gốc sự cố 14/12/2026: tab Zalo được mở/dùng lại nhưng script không chạy lại (trang
+  // không tải lại, hoặc lúc tải trang job chưa tới lượt) nên chặng Zalo không bao giờ bắt
+  // đầu. Nay tự kiểm tra lại mỗi khi job thay đổi + mỗi 30 giây; chỉ chạy khi ĐÚNG LƯỢT
+  // Zalo (đã bàn giao / không có đích cổng / cổng đã xong OK) để giữ thứ tự v2.14.
+  function zaloTurn(job) {
+    const t = job.targets || {};
+    return !!(job.zaloTabOpened || !t.mttq || (job.mttqResult && (job.mttqResult.ok || job.mttqResult.reason === 'duplicate')));
+  }
+  async function recheckJob() {
+    if (window.__zaloRunning) return;
+    if (location.hostname === 'id.zalo.me') return; // đang chờ quét QR — quét xong trang tự chuyển, script chạy lại từ đầu; kiểm tra lại ở đây chỉ spam log
+    try {
+      const { job } = await chrome.storage.local.get(['job']);
+      if (job && job.active && (job.targets || {}).zalo && !job.zaloResult && zaloTurn(job)) runZalo();
+    } catch (e) {}
+  }
+  try { chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.job) recheckJob(); }); } catch (e) {}
+  setInterval(recheckJob, 30000);
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', runZalo);
   else runZalo();

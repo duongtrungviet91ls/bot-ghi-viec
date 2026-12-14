@@ -437,11 +437,11 @@ async function maybeReloadForUpdate() {
 }
 chrome.alarms.create('mttqBridgePoll', { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((a) => {
-  if (a.name === 'mttqBridgePoll') { bridgeSweep(); bridgePoll(); maybeReloadForUpdate(); }
+  if (a.name === 'mttqBridgePoll') { bridgeSweep(); bridgePoll(); maybeReloadForUpdate(); watchdogTick(); }
   if (a.name === 'mttqRadar') radarScan(false);
 });
-chrome.runtime.onStartup.addListener(() => { bridgePoll(); radarScan(false); });
-chrome.runtime.onInstalled.addListener(() => { bridgePoll(); radarScan(false); });
+chrome.runtime.onStartup.addListener(() => { bridgePoll(); radarScan(false); watchdogTick(); });
+chrome.runtime.onInstalled.addListener(() => { bridgePoll(); radarScan(false); watchdogTick(); });
 
 // ----- Radar bài mới + quét từ khóa (v2.42) -----
 // Mỗi 15 phút (alarm mttqRadar) background tải trang chủ 3 báo, trích link bài viết theo
@@ -576,6 +576,108 @@ async function radarScan(manual) {
 }
 chrome.alarms.create('mttqRadar', { periodInMinutes: 15 });
 
+// ----- Canh bàn giao giữa 2 đích (v2.43) -----
+// Sự cố 14/12/2026: cổng đăng xong, mở tab Zalo rồi "bắn rồi quên" — tab Zalo không
+// tải/chạy được (tab cũ dùng lại mà trang không tải lại, hoặc tab nền bị Chrome đóng
+// băng) nên chặng Zalo không bao giờ bắt đầu, job treo vô hạn, log không có dòng
+// [Zalo] nào. Nay background canh mỗi phút (theo alarm mttqBridgePoll): chặng đang chờ
+// mà không có nhịp tim runner (chưa từng bắt đầu, hoặc nhịp tim cũ hơn 3 phút — script
+// đang chạy thật thì tự đập nhịp mỗi 20 giây) thì tự mở/tải lại tab của đích đó, tối đa
+// 3 lần cách nhau >= 90 giây; vẫn không ăn thì ghi log + thông báo để anh bấm vào tab.
+// [WATCHDOG-SECTION]
+const WATCHDOG_URLS = {
+  zalo: 'https://oa.nhatkyzalo.vn/manage/content/article/',
+  mttq: 'https://mttq.langson.gov.vn/page/CMS/Article/list'
+};
+function watchdogPendingTarget(job) {
+  const t = job.targets || {};
+  const okish = (r) => !!(r && (r.ok || r.reason === 'duplicate'));
+  // Đích đang chờ tới lượt: đã bàn giao (tabOpened) hoặc đích kia đã xong OK / không có đích kia
+  if (t.zalo && !job.zaloResult && (job.zaloTabOpened || !t.mttq || okish(job.mttqResult))) return 'zalo';
+  if (t.mttq && !job.mttqResult && (job.mttqTabOpened || !t.zalo || okish(job.zaloResult))) return 'mttq';
+  return null;
+}
+function watchdogDecision(job, now) {
+  if (!job || !job.active) return null;
+  const target = watchdogPendingTarget(job);
+  if (!target) return null;
+  // Cho tab đích ít nhất 75 giây để tải trang + bắt đầu (startedAt được làm mới lúc bàn giao)
+  if (job.startedAt && now - job.startedAt < 75000) return null;
+  const hb = job.runners && job.runners[target] && job.runners[target].at;
+  if (hb && now - hb < 180000) return null; // đang chạy thật (nhịp tim 20 giây/lần)
+  const wn = (job.watchNudges && job.watchNudges.target === target) ? job.watchNudges : { count: 0, lastAt: 0, gaveUp: false };
+  if (wn.lastAt && now - wn.lastAt < 90000) return null; // giãn cách giữa các lần nhắc
+  if (wn.count < 3) return { action: 'nudge', target: target, count: wn.count + 1 };
+  if (!wn.gaveUp) return { action: 'giveup', target: target, count: wn.count };
+  return null;
+}
+// [/WATCHDOG-SECTION]
+
+// Mở tab đích ở nền, hoặc dùng lại tab sẵn có của miền đó. Tab cũ đang ở ĐÚNG địa chỉ
+// đích hoặc đang bị Chrome đóng băng (discarded) thì TẢI LẠI trang — nếu không, content
+// script không chạy lại và chặng chờ không bao giờ bắt đầu (gốc sự cố 14/12).
+async function openOrReuseTab(url) {
+  const pattern = url.includes('zalo') ? 'https://oa.nhatkyzalo.vn/*' : 'https://mttq.langson.gov.vn/*';
+  const tabs = await chrome.tabs.query({ url: pattern });
+  if (tabs.length) {
+    const t = tabs[0];
+    if (t.discarded || t.url === url) {
+      await chrome.tabs.reload(t.id);
+      return { tabId: t.id, reused: true, reloaded: true };
+    }
+    await chrome.tabs.update(t.id, { url: url });
+    return { tabId: t.id, reused: true, reloaded: false };
+  }
+  const t = await chrome.tabs.create({ url: url, active: false });
+  return { tabId: t.id, reused: false, reloaded: false };
+}
+
+let watchdogBusy = false;
+async function watchdogTick() {
+  if (watchdogBusy) return;
+  watchdogBusy = true;
+  try {
+    const { job } = await chrome.storage.local.get(['job']);
+    if (!job) return;
+    const now = Date.now();
+    const d = watchdogDecision(job, now);
+    if (!d) {
+      // Chặng chờ đã bắt đầu chạy / đã xong / job đã khép -> xóa sổ nhắc, job sau đếm lại từ đầu
+      const wn = job.watchNudges;
+      if (wn) {
+        const hb = job.runners && job.runners[wn.target] && job.runners[wn.target].at;
+        if (!job.active || job[wn.target + 'Result'] || (hb && now - hb < 180000)) {
+          const next = Object.assign({}, job);
+          delete next.watchNudges;
+          await chrome.storage.local.set({ job: next });
+        }
+      }
+      return;
+    }
+    const name = d.target === 'zalo' ? 'Zalo OA' : 'cổng MTTQ';
+    const time = new Date().toLocaleTimeString('vi-VN');
+    const next = Object.assign({}, job, {
+      watchNudges: { target: d.target, count: d.count, lastAt: now, gaveUp: d.action === 'giveup' }
+    });
+    if (d.action === 'nudge') {
+      next.log = ((job.log || []).concat(['[' + time + '] ⏰ Canh bàn giao: chưa thấy chặng ' + name + ' bắt đầu — tự mở/tải lại tab ' + name + ' (lần ' + d.count + '/3)…'])).slice(-120);
+      await chrome.storage.local.set({ job: next });
+      await openOrReuseTab(WATCHDOG_URLS[d.target]);
+    } else {
+      next.log = ((job.log || []).concat(['[' + time + '] ⚠ Chặng ' + name + ' vẫn không khởi động sau 3 lần tự mở tab — anh mở tab ' + name + ' kiểm tra giúp em (phiên đăng nhập có thể đã hết hạn, hoặc tab bị Chrome đóng băng). Bấm vào tab đó là em chạy tiếp.'])).slice(-120);
+      await chrome.storage.local.set({ job: next });
+      try {
+        chrome.notifications.create('mttq-watchdog-' + now, {
+          type: 'basic', iconUrl: 'icons/icon128.png',
+          title: '⚠ Chặng ' + name + ' chưa khởi động được',
+          message: 'Bài đã đăng xong ở đích trước nhưng chặng ' + name + ' không bắt đầu sau 3 lần tự mở tab. Anh mở tab ' + name + ' kiểm tra giúp em nhé.',
+          priority: 1
+        });
+      } catch (e) {}
+    }
+  } catch (e) {} finally { watchdogBusy = false; }
+}
+
 // ----- Sổ log đợt đăng gần nhất (v2.32) -----
 // Mỗi job khép lại (xong / lỗi / dừng khẩn cấp) thì chụp toàn bộ log của nó vào `lastRun`,
 // gom theo đợt (hàng chờ nhiều bài = 1 đợt, bài lẻ/lệnh qua bot = đợt 1 bài) để popup mở
@@ -651,15 +753,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } else if (msg.type === 'OPEN_OR_FOCUS_TAB') {
         // Bàn giao giữa 2 đích (v2.19): có tab của miền đó rồi thì dùng lại + điều hướng về trang bắt đầu, chưa có mới mở mới.
         // Từ v2.34 mọi thao tác đều ở tab nền: không kích hoạt tab, không kéo cửa sổ Chrome lên trước.
-        const pattern = msg.url.includes('zalo') ? 'https://oa.nhatkyzalo.vn/*' : 'https://mttq.langson.gov.vn/*';
-        const tabs = await chrome.tabs.query({ url: pattern });
-        if (tabs.length) {
-          await chrome.tabs.update(tabs[0].id, { url: msg.url });
-          sendResponse({ ok: true, tabId: tabs[0].id, reused: true });
-        } else {
-          const t = await chrome.tabs.create({ url: msg.url, active: false });
-          sendResponse({ ok: true, tabId: t.id, reused: false });
-        }
+        // v2.43: tab cũ ở đúng địa chỉ đích / bị đóng băng thì tải lại trang (openOrReuseTab)
+        // để content script chắc chắn chạy lại — gốc sự cố treo chặng Zalo 14/12/2026.
+        const r = await openOrReuseTab(msg.url);
+        sendResponse(Object.assign({ ok: true }, r));
       } else if (msg.type === 'JOB_DONE') {
         const s = msg.summary || {};
         await captureRunItem(s, false);
