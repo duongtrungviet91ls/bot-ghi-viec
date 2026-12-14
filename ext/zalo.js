@@ -268,10 +268,34 @@
       inp.dispatchEvent(new Event('input', { bubbles: true }));
       inp.dispatchEvent(new Event('change', { bubbles: true }));
     };
+    // Giao diện articlev2 (v2.44.1): form có thể CHƯA có ô chọn file nào trong DOM —
+    // phải bấm vùng/nút ảnh bìa trước thì ô file/panel mới xuất hiện (log 14/12 15:47:
+    // "Không thấy ô chọn file nào trên form Zalo"). Thử bấm các ứng viên vùng bìa rồi
+    // chờ ô file xuất hiện, thay vì bỏ cuộc ngay.
+    if (!document.querySelector('input[type="file"]')) {
+      const triggers = Array.from(document.querySelectorAll('div, span, a, button, p, label'))
+        .filter(el => visible(el) && !el.closest('#mttq-auto-overlay'))
+        .map(el => ({ el, t: (el.textContent || '').replace(/\s+/g, ' ').trim() }))
+        .filter(x => x.t && x.t.length <= 60 && /ảnh\/video đại diện|ảnh đại diện|ảnh bìa|tải ảnh|chọn ảnh|thêm ảnh/i.test(x.t))
+        .sort((a, b) => a.t.length - b.t.length);
+      for (const x of triggers.slice(0, 3)) {
+        realClick(x.el);
+        await log('Form chưa có ô chọn file — đã bấm vùng bìa (“' + x.t.slice(0, 50) + '”), chờ ô file/panel hiện ra…');
+        for (let i = 0; i < 10 && !document.querySelector('input[type="file"]'); i++) await sleep(600);
+        if (document.querySelector('input[type="file"]')) break;
+      }
+    }
     // Liệt kê MỌI ô chọn file trên trang vào log — trang Zalo có nhiều ô file (bìa ảnh, bìa video, hộp thoại chèn ảnh…)
     // và bản trước có thể đã gắn nhầm ô (vd ô của tab Video) nên Zalo báo "Ảnh đại diện không được để trống"
     const allFileInputs = Array.from(document.querySelectorAll('input[type="file"]'));
-    if (!allFileInputs.length) throw new Error('Không thấy ô chọn file nào trên form Zalo.');
+    if (!allFileInputs.length) {
+      const btns = Array.from(document.querySelectorAll('a, button, [role="button"]'))
+        .filter(visible)
+        .map(el => (el.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(t => t && t.length <= 40);
+      await log('⚠ Chẩn đoán form Zalo mới tại ' + location.href + ' — nút/link đang hiện: ' + Array.from(new Set(btns)).slice(0, 30).join(' | ') + ' ; ô nhập: ' + dumpInputs());
+      throw new Error('Không thấy ô chọn file nào trên form Zalo (kể cả sau khi bấm vùng bìa) — giao diện articlev2 đã đổi cách tải ảnh bìa, cần ảnh chụp form để sửa đúng.');
+    }
     const inZone = (el) => !!(zoneAll && zoneAll !== document.body && zoneAll.contains(el));
     const candDesc = (el) => {
       const near = climb(el, x => (x.textContent || '').trim().length > 0, 3);
@@ -804,9 +828,13 @@
       await log('Ô tiêu đề tìm được: ' + describeEl(titleIn));
       fillText(titleIn, trunc(article.title, 150));
       await log('Đã điền tiêu đề. (trạng thái Angular của ô sau khi điền: ' + (typeof titleIn.className === 'string' ? titleIn.className : '').slice(0, 90) + ')');
-      const quoteIn = findInputByPlaceholder('trích dẫn') || fieldByLabel('Trích dẫn');
+      // Giao diện articlev2 (v2.44.1): ô Trích dẫn có thể đã đổi tên/placeholder —
+      // thử thêm các tên gọi khác, không thấy thì ghi lại toàn bộ ô nhập để rà log.
+      const quoteIn = findInputByPlaceholder('trích dẫn') || fieldByLabel('Trích dẫn')
+        || findInputByPlaceholder('mô tả') || fieldByLabel('Mô tả')
+        || findInputByPlaceholder('tóm tắt') || fieldByLabel('Tóm tắt');
       if (quoteIn) { fillText(quoteIn, trunc(article.summaryText, 300)); await log('Đã điền trích dẫn.'); }
-      else await log('⚠ Không thấy ô Trích dẫn — bỏ qua.');
+      else await log('⚠ Không thấy ô Trích dẫn/Mô tả/Tóm tắt — bỏ qua. Toàn bộ ô nhập trên form: ' + dumpInputs());
       const authorIn = findInputByPlaceholder('tác giả') || fieldByLabel('Tác giả');
       if (authorIn && article.author) { fillText(authorIn, trunc(article.author, 50)); await log('Đã điền tác giả: ' + article.author); }
 
