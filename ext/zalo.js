@@ -565,7 +565,7 @@
       }
     } catch (e) {}
     const hit = await historyFind('zalo', article.title);
-    if (location.pathname.includes('/content/article/create')) {
+    if (/\/content\/articlev?\d*\/create/.test(location.pathname)) {
       // Đang ở form soạn — không có danh sách để đối chiếu trạng thái thật, đành tin sổ tay
       return hit ? { url: hit.u || ARTICLE_URL } : null;
     }
@@ -712,9 +712,12 @@
     }, 20000);
     ensureOverlay();
     await replayLog();
+    // Ghi rõ địa chỉ bắt đầu (v2.44): quản trị OA đã chuyển sang miền *.withzalo.me
+    // (articlev2) — dòng này cho biết script đã chạy trên miền nào khi rà log.
+    await log('Chặng Zalo bắt đầu tại: ' + location.href);
 
     try {
-      // Trang đăng nhập QR: chỉ thông báo, chờ anh quét — sau khi vào OA, script bên oa.nhatkyzalo.vn tự tiếp tục
+      // Trang đăng nhập QR: chỉ thông báo, chờ anh quét — sau khi vào OA, script tự tiếp tục
       if (location.hostname === 'id.zalo.me') {
         await log('Phiên Zalo đã hết hạn — anh quét mã QR trên trang này để đăng nhập lại; vào được OA là em tự chạy tiếp.');
         return;
@@ -766,12 +769,25 @@
       }
 
       // Mở form soạn bài mới
-      if (!location.pathname.includes('/content/article/create')) {
-        const btn = await waitFor(() => findClickable('Soạn bài viết mới'), 12000, 'nút Soạn bài viết mới');
+      if (!/\/content\/articlev?\d*\/create/.test(location.pathname)) {
+        let btn = null;
+        try {
+          btn = await waitFor(() => findClickable('Soạn bài viết mới'), 12000, 'nút Soạn bài viết mới');
+        } catch (e) {
+          if (e && e.isStop) throw e;
+          // Giao diện OA mới (articlev2) có thể đổi tên nút — ghi lại các nút/link đang
+          // hiện trên trang để rà log là biết nút soạn bài nay tên gì (v2.44).
+          const texts = Array.from(document.querySelectorAll('a, button, [role="button"]'))
+            .filter(visible)
+            .map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter((x) => x && x.length <= 40);
+          await log('⚠ Không thấy nút “Soạn bài viết mới” tại ' + location.href + ' — các nút/link đang hiện: ' + Array.from(new Set(texts)).slice(0, 30).join(' | '));
+          throw e;
+        }
         await log('Bấm “Soạn bài viết mới”…');
         realClick(btn);
         await sleep(2500);
-        if (!location.pathname.includes('/content/article/create')) return; // chưa chuyển trang — lần chạy sau tiếp tục
+        if (!/\/content\/articlev?\d*\/create/.test(location.pathname)) return; // chưa chuyển trang — lần chạy sau tiếp tục
       }
 
       // Điền các trường (giới hạn của Zalo: Tiêu đề 150, Trích dẫn 300, Tác giả 50 ký tự)

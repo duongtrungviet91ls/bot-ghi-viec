@@ -30,6 +30,7 @@
       ],
       "matches": [
         "https://oa.nhatkyzalo.vn/*",
+        "https://*.withzalo.me/*",
         "https://id.zalo.me/*"
       ],
       "run_at": "document_idle"
@@ -42,6 +43,7 @@
     "https://baolangson.vn/*",
     "https://mediabls.mediatech.vn/*",
     "https://oa.nhatkyzalo.vn/*",
+    "https://*.withzalo.me/*",
     "https://id.zalo.me/*",
     "https://bot-api.zaloplatforms.com/*",
     "https://daidoanket.vn/*",
@@ -66,5 +68,5 @@
     "notifications",
     "alarms"
   ],
-  "version": "2.43.1"
+  "version": "2.44.0"
 }

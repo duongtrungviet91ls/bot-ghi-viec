@@ -270,7 +270,7 @@ async function pokeTargetTabs(targets) {
       if (tab) await chrome.tabs.update(tab.id, { url: PORTAL_START });
       else await chrome.tabs.create({ url: PORTAL_START, active: false });
     } else if (targets && targets.zalo) {
-      const tabs = await chrome.tabs.query({ url: 'https://oa.nhatkyzalo.vn/*' });
+      const tabs = await chrome.tabs.query({ url: ['https://oa.nhatkyzalo.vn/*', 'https://*.withzalo.me/*'] });
       if (tabs.length) await chrome.tabs.update(tabs[0].id, { url: ZALO_START });
       else await chrome.tabs.create({ url: ZALO_START, active: false });
     }
@@ -611,23 +611,30 @@ function watchdogDecision(job, now) {
   if (!wn.gaveUp) return { action: 'giveup', target: target, count: wn.count };
   return null;
 }
-// Chọn tab để dùng lại khi mở đích (v2.43.1): phiên Zalo hết hạn thì mọi tab OA đều bị
-// chuyển sang trang quét QR id.zalo.me — bản 2.43 chỉ tìm tab oa.nhatkyzalo.vn nên không
-// thấy tab nào, mỗi lần canh nhắc lại mở thêm 1 tab mới (anh chụp 5 tab "Zalo Official"
-// chiều 14/12). Nay: ưu tiên tab đúng địa chỉ đích (tải lại), rồi tab cùng miền đích
-// (điều hướng), rồi tab QR id.zalo.me (tải lại làm mới mã, đánh dấu qr), cuối cùng mới
-// mở tab mới. tabs: [{id, url, discarded}] như chrome.tabs.query trả về.
+// Chọn tab để dùng lại khi mở đích. Gốc sự cố 14/12/2026 (anh gửi địa chỉ tab thật
+// 15:44): quản trị OA đã chuyển miền — mở oa.nhatkyzalo.vn/manage/content/article/ bị
+// chuyển hướng sang chuyendoiso.withzalo.me/manage/content/articlev2/. Extension chỉ
+// nhận diện miền cũ nên script Zalo không bao giờ chạy trên miền mới, và mỗi lần mở
+// đích lại không thấy tab cũ để dùng lại -> đẻ thêm tab (ảnh 5 tab "Zalo Official").
+// Nay miền Zalo gồm oa.nhatkyzalo.vn + *.withzalo.me: ưu tiên tab đúng địa chỉ đích
+// (tải lại), rồi tab miền Zalo bất kỳ (điều hướng về địa chỉ đích, Zalo tự chuyển hướng
+// sang miền mới), rồi tab QR id.zalo.me (tải lại làm mới mã, đánh dấu qr), cuối cùng
+// mới mở tab mới. tabs: [{id, url, discarded}] như chrome.tabs.query trả về.
 function pickReuseTab(tabs, url) {
   const host = (u) => { try { return new URL(u).hostname; } catch (e) { return ''; } };
+  const isZaloHost = (h) => h === 'oa.nhatkyzalo.vn' || h.endsWith('.withzalo.me');
   const destHost = host(url);
   const exact = tabs.find((t) => t.url === url);
   if (exact) return { tab: exact, action: 'reload', qr: false };
-  const sameHost = tabs.find((t) => host(t.url) === destHost);
-  if (sameHost) return { tab: sameHost, action: sameHost.discarded ? 'reload' : 'navigate', qr: false };
-  if (destHost === 'oa.nhatkyzalo.vn') {
+  if (isZaloHost(destHost)) {
+    const zaloTab = tabs.find((t) => isZaloHost(host(t.url)));
+    if (zaloTab) return { tab: zaloTab, action: zaloTab.discarded ? 'reload' : 'navigate', qr: false };
     const qrTab = tabs.find((t) => host(t.url) === 'id.zalo.me');
     if (qrTab) return { tab: qrTab, action: 'reload', qr: true };
+    return { tab: null, action: 'create', qr: false };
   }
+  const sameHost = tabs.find((t) => host(t.url) === destHost);
+  if (sameHost) return { tab: sameHost, action: sameHost.discarded ? 'reload' : 'navigate', qr: false };
   return { tab: null, action: 'create', qr: false };
 }
 // [/WATCHDOG-SECTION]
@@ -638,7 +645,7 @@ function pickReuseTab(tabs, url) {
 // không bao giờ bắt đầu (gốc sự cố 14/12).
 async function openOrReuseTab(url) {
   const patterns = url.includes('zalo')
-    ? ['https://oa.nhatkyzalo.vn/*', 'https://id.zalo.me/*']
+    ? ['https://oa.nhatkyzalo.vn/*', 'https://*.withzalo.me/*', 'https://id.zalo.me/*']
     : ['https://mttq.langson.gov.vn/*'];
   const tabs = await chrome.tabs.query({ url: patterns });
   const pick = pickReuseTab(tabs, url);
@@ -685,8 +692,8 @@ async function watchdogTick() {
       // Phiên Zalo hết hạn: không còn tab OA nào, chỉ có tab chờ quét QR id.zalo.me.
       // Mở thêm tab cũng chỉ ra thêm trang QR (lỗi v2.43 đẻ 5 tab chiều 14/12) — báo
       // ngay để anh quét mã, vào được OA là script tự chạy tiếp, không nhắc thêm nữa.
-      const tabs = await chrome.tabs.query({ url: ['https://oa.nhatkyzalo.vn/*', 'https://id.zalo.me/*'] });
-      const hasOa = tabs.some((t) => (t.url || '').includes('oa.nhatkyzalo.vn'));
+      const tabs = await chrome.tabs.query({ url: ['https://oa.nhatkyzalo.vn/*', 'https://*.withzalo.me/*', 'https://id.zalo.me/*'] });
+      const hasOa = tabs.some((t) => (t.url || '').includes('oa.nhatkyzalo.vn') || (t.url || '').includes('.withzalo.me'));
       const hasQr = tabs.some((t) => (t.url || '').includes('id.zalo.me'));
       if (!hasOa && hasQr) {
         next.watchNudges.gaveUp = true;
