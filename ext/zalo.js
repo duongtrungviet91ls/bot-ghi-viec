@@ -847,8 +847,9 @@
       const quoteIn = findInputByPlaceholder('trích dẫn') || fieldByLabel('Trích dẫn')
         || findInputByPlaceholder('mô tả') || fieldByLabel('Mô tả')
         || findInputByPlaceholder('tóm tắt') || fieldByLabel('Tóm tắt');
-      if (quoteIn) { fillText(quoteIn, trunc(article.summaryText, 300)); await log('Đã điền trích dẫn.'); }
-      else await log('⚠ Không thấy ô Trích dẫn/Mô tả/Tóm tắt — bỏ qua. Toàn bộ ô nhập trên form: ' + dumpInputs());
+      let quoteFilled = false;
+      if (quoteIn) { fillText(quoteIn, trunc(article.summaryText, 300)); quoteFilled = true; await log('Đã điền trích dẫn.'); }
+      else await log('Form không có ô Trích dẫn (giao diện articlev2 đã bỏ) — trích dẫn sẽ nằm ở đầu nội dung như bài gốc.');
       const authorIn = findInputByPlaceholder('tác giả') || fieldByLabel('Tác giả');
       if (authorIn && article.author) { fillText(authorIn, trunc(article.author, 50)); await log('Đã điền tác giả: ' + article.author); }
 
@@ -874,11 +875,18 @@
 
       // Nội dung qua CKEditor (cùng họ CKEditor 4 như cổng MTTQ) — thử tối đa 3 lần:
       // tab Zalo vừa được mở tự động thì trình soạn thảo có thể chưa kịp sẵn sàng, lần đầu đọc lại sẽ trống
+      // Giao diện articlev2 bỏ ô Trích dẫn (Duong chốt 14/12): trích dẫn (sapo) đặt ở đầu
+      // nội dung, in đậm như bài Báo Lạng Sơn gốc, rồi mới tới thân bài.
+      const escHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const zaloBodyHtml = (!quoteFilled && article.summaryText && article.summaryText.trim())
+        ? '<p><strong>' + escHtml(article.summaryText.trim()) + '</strong></p>' + article.bodyHtml
+        : article.bodyHtml;
+      if (zaloBodyHtml !== article.bodyHtml) await log('Đã đưa trích dẫn vào đầu nội dung (in đậm như bài gốc).');
       let bodyOk = false, lastErr = '';
       for (let attempt = 1; attempt <= 3 && !bodyOk; attempt++) {
         const setRes = blobFiles.length
-          ? await sendMsg({ type: 'SET_BODY_EDITOR_BLOBS', bodyHtml: article.bodyHtml, files: blobFiles })
-          : await sendMsg({ type: 'SET_BODY_EDITOR', bodyHtml: article.bodyHtml });
+          ? await sendMsg({ type: 'SET_BODY_EDITOR_BLOBS', bodyHtml: zaloBodyHtml, files: blobFiles })
+          : await sendMsg({ type: 'SET_BODY_EDITOR', bodyHtml: zaloBodyHtml });
         if (setRes && setRes.ok && setRes.result && setRes.result.ck) {
           const r = setRes.result;
           blobImgCount = r.blobbed || 0;
