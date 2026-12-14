@@ -30,6 +30,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Danh sách link đang gom dở được lưu tạm tự động: đóng popup đi cop tiếp rồi mở lại vẫn còn nguyên.
   // Có bản nháp thì nó thắng gợi ý link từ tab hiện tại. Bấm "Đăng bài ngay" xong thì xóa nháp.
   if (linkDraft && linkDraft.trim()) $('url').value = linkDraft;
+  // Bôi đen sẵn link khôi phục/gợi ý: dán link mới là thay thế luôn, tránh dán chèn
+  // giữa link cũ thành link lai hai nửa (sự cố 14/12: "...chien-https://...5109826.html5109826.html").
+  if ($('url').value.trim()) { try { $('url').focus(); $('url').select(); } catch (e) {} }
   let draftTimer = null;
   $('url').addEventListener('input', () => {
     clearTimeout(draftTimer);
@@ -278,7 +281,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     const raw = $('url').value.trim();
     const category = sel.value;
     const targets = { mttq: $('tMttq').checked, zalo: $('tZalo').checked };
-    const items = Array.from(new Set(raw.split(/\s+/).map(x => x.trim()).filter(x => /^https?:\/\//.test(x))));
+    // Vá link bị dán chèn giữa link cũ (hai "https://" trong một link, đuôi .html lặp):
+    // lấy từ "https://" cuối cùng rồi cắt phần thừa sau .html/.htm đầu tiên.
+    const sanitizeUrl = (u) => {
+      const idx = u.lastIndexOf('https://');
+      const idx2 = u.lastIndexOf('http://');
+      const cut = Math.max(idx, idx2);
+      if (cut > 0) u = u.slice(cut);
+      const hi = u.indexOf('.htm');
+      if (hi > 0) {
+        const end = hi + (u.substr(hi, 5) === '.html' ? 5 : 4);
+        const tail = u.slice(end);
+        if (tail && !/^[?#]/.test(tail)) u = u.slice(0, end);
+      }
+      return u;
+    };
+    const items = Array.from(new Set(raw.split(/\s+/).map(x => sanitizeUrl(x.trim())).filter(x => /^https?:\/\//.test(x))));
     if (!items.length) { $('status').textContent = 'Hãy dán ít nhất 1 link bài hợp lệ (bắt đầu bằng https://).'; return; }
     if (!targets.mttq && !targets.zalo) { $('status').textContent = 'Hãy chọn ít nhất 1 nơi đăng (Cổng MTTQ hoặc Zalo OA).'; return; }
     if (items.some(u => !u.includes('baolangson.vn') && !u.includes('daidoanket.vn') && !u.includes('dantri.com.vn'))) $('status').textContent = 'Lưu ý: bản này đọc tốt nhất bài từ baolangson.vn, daidoanket.vn và dantri.com.vn — vẫn thử với các link đã dán.';
@@ -305,7 +323,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }
     if (targets.zalo) {
-      const ztabs = await chrome.tabs.query({ url: 'https://oa.nhatkyzalo.vn/*' });
+      const ztabs = await chrome.tabs.query({ url: ['https://oa.nhatkyzalo.vn/*', 'https://*.withzalo.me/*'] });
       if (ztabs.length) {
         await chrome.tabs.update(ztabs[0].id, { url: ZALO_URL });
       } else {
