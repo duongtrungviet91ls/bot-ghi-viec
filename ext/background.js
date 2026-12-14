@@ -611,25 +611,47 @@ function watchdogDecision(job, now) {
   if (!wn.gaveUp) return { action: 'giveup', target: target, count: wn.count };
   return null;
 }
+// Chọn tab để dùng lại khi mở đích (v2.43.1): phiên Zalo hết hạn thì mọi tab OA đều bị
+// chuyển sang trang quét QR id.zalo.me — bản 2.43 chỉ tìm tab oa.nhatkyzalo.vn nên không
+// thấy tab nào, mỗi lần canh nhắc lại mở thêm 1 tab mới (anh chụp 5 tab "Zalo Official"
+// chiều 14/12). Nay: ưu tiên tab đúng địa chỉ đích (tải lại), rồi tab cùng miền đích
+// (điều hướng), rồi tab QR id.zalo.me (tải lại làm mới mã, đánh dấu qr), cuối cùng mới
+// mở tab mới. tabs: [{id, url, discarded}] như chrome.tabs.query trả về.
+function pickReuseTab(tabs, url) {
+  const host = (u) => { try { return new URL(u).hostname; } catch (e) { return ''; } };
+  const destHost = host(url);
+  const exact = tabs.find((t) => t.url === url);
+  if (exact) return { tab: exact, action: 'reload', qr: false };
+  const sameHost = tabs.find((t) => host(t.url) === destHost);
+  if (sameHost) return { tab: sameHost, action: sameHost.discarded ? 'reload' : 'navigate', qr: false };
+  if (destHost === 'oa.nhatkyzalo.vn') {
+    const qrTab = tabs.find((t) => host(t.url) === 'id.zalo.me');
+    if (qrTab) return { tab: qrTab, action: 'reload', qr: true };
+  }
+  return { tab: null, action: 'create', qr: false };
+}
 // [/WATCHDOG-SECTION]
 
-// Mở tab đích ở nền, hoặc dùng lại tab sẵn có của miền đó. Tab cũ đang ở ĐÚNG địa chỉ
-// đích hoặc đang bị Chrome đóng băng (discarded) thì TẢI LẠI trang — nếu không, content
-// script không chạy lại và chặng chờ không bao giờ bắt đầu (gốc sự cố 14/12).
+// Mở tab đích ở nền, hoặc dùng lại tab sẵn có của miền đó (kể cả tab QR id.zalo.me khi
+// phiên Zalo hết hạn). Tab cũ đang ở ĐÚNG địa chỉ đích hoặc đang bị Chrome đóng băng
+// (discarded) thì TẢI LẠI trang — nếu không, content script không chạy lại và chặng chờ
+// không bao giờ bắt đầu (gốc sự cố 14/12).
 async function openOrReuseTab(url) {
-  const pattern = url.includes('zalo') ? 'https://oa.nhatkyzalo.vn/*' : 'https://mttq.langson.gov.vn/*';
-  const tabs = await chrome.tabs.query({ url: pattern });
-  if (tabs.length) {
-    const t = tabs[0];
-    if (t.discarded || t.url === url) {
-      await chrome.tabs.reload(t.id);
-      return { tabId: t.id, reused: true, reloaded: true };
-    }
-    await chrome.tabs.update(t.id, { url: url });
-    return { tabId: t.id, reused: true, reloaded: false };
+  const patterns = url.includes('zalo')
+    ? ['https://oa.nhatkyzalo.vn/*', 'https://id.zalo.me/*']
+    : ['https://mttq.langson.gov.vn/*'];
+  const tabs = await chrome.tabs.query({ url: patterns });
+  const pick = pickReuseTab(tabs, url);
+  if (pick.action === 'reload') {
+    await chrome.tabs.reload(pick.tab.id);
+    return { tabId: pick.tab.id, reused: true, reloaded: true, qr: pick.qr };
+  }
+  if (pick.action === 'navigate') {
+    await chrome.tabs.update(pick.tab.id, { url: url });
+    return { tabId: pick.tab.id, reused: true, reloaded: false, qr: false };
   }
   const t = await chrome.tabs.create({ url: url, active: false });
-  return { tabId: t.id, reused: false, reloaded: false };
+  return { tabId: t.id, reused: false, reloaded: false, qr: false };
 }
 
 let watchdogBusy = false;
@@ -659,6 +681,28 @@ async function watchdogTick() {
     const next = Object.assign({}, job, {
       watchNudges: { target: d.target, count: d.count, lastAt: now, gaveUp: d.action === 'giveup' }
     });
+    if (d.action === 'nudge' && d.target === 'zalo') {
+      // Phiên Zalo hết hạn: không còn tab OA nào, chỉ có tab chờ quét QR id.zalo.me.
+      // Mở thêm tab cũng chỉ ra thêm trang QR (lỗi v2.43 đẻ 5 tab chiều 14/12) — báo
+      // ngay để anh quét mã, vào được OA là script tự chạy tiếp, không nhắc thêm nữa.
+      const tabs = await chrome.tabs.query({ url: ['https://oa.nhatkyzalo.vn/*', 'https://id.zalo.me/*'] });
+      const hasOa = tabs.some((t) => (t.url || '').includes('oa.nhatkyzalo.vn'));
+      const hasQr = tabs.some((t) => (t.url || '').includes('id.zalo.me'));
+      if (!hasOa && hasQr) {
+        next.watchNudges.gaveUp = true;
+        next.log = ((job.log || []).concat(['[' + time + '] ⚠ Phiên Zalo OA đã hết hạn — tab đang chờ quét mã QR. Anh quét mã trên tab Zalo để đăng nhập lại, vào được OA là em tự chạy tiếp (không mở thêm tab nữa).'])).slice(-120);
+        await chrome.storage.local.set({ job: next });
+        try {
+          chrome.notifications.create('mttq-watchdog-qr-' + now, {
+            type: 'basic', iconUrl: 'icons/icon128.png',
+            title: '⚠ Phiên Zalo OA đã hết hạn',
+            message: 'Chặng Zalo đang chờ anh quét mã QR đăng nhập lại trên tab Zalo. Quét xong em tự đăng tiếp.',
+            priority: 1
+          });
+        } catch (e) {}
+        return;
+      }
+    }
     if (d.action === 'nudge') {
       next.log = ((job.log || []).concat(['[' + time + '] ⏰ Canh bàn giao: chưa thấy chặng ' + name + ' bắt đầu — tự mở/tải lại tab ' + name + ' (lần ' + d.count + '/3)…'])).slice(-120);
       await chrome.storage.local.set({ job: next });

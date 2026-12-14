@@ -79,7 +79,8 @@
       await log('Cổng MTTQ đã kiểm chứng OK — tự mở tab Zalo OA để đăng tiếp…');
       try {
         const r = await sendMsg({ type: 'OPEN_OR_FOCUS_TAB', url: 'https://oa.nhatkyzalo.vn/manage/content/article/' });
-        if (r && r.ok) await log('Tab Zalo OA: ' + (r.reused ? (r.reloaded ? 'dùng lại tab cũ + tải lại trang' : 'dùng lại tab cũ') : 'mở tab nền mới') + ' — chờ chặng Zalo bắt đầu (background có canh tự mở lại nếu treo).');
+        if (r && r.ok && r.qr) await log('⚠ Phiên Zalo OA đã hết hạn — tab đang chờ quét mã QR. Anh quét mã trên tab Zalo để đăng nhập lại, vào được OA là em tự chạy tiếp.');
+        else if (r && r.ok) await log('Tab Zalo OA: ' + (r.reused ? (r.reloaded ? 'dùng lại tab cũ + tải lại trang' : 'dùng lại tab cũ') : 'mở tab nền mới') + ' — chờ chặng Zalo bắt đầu (background có canh tự mở lại nếu treo).');
       } catch (e) {}
     }
   }
