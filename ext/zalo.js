@@ -273,11 +273,18 @@
     // "Không thấy ô chọn file nào trên form Zalo"). Thử bấm các ứng viên vùng bìa rồi
     // chờ ô file xuất hiện, thay vì bỏ cuộc ngay.
     if (!document.querySelector('input[type="file"]')) {
+      // Form articlev2 (ảnh chụp 14/12): vùng bìa là khung nét đứt "Tải ảnh hoặc video
+      // đại diện" với chữ "ảnh"/"video" là link bấm được; nhãn "Ảnh/Video đại diện *"
+      // ở trên chỉ là tiêu đề trường, bấm vào không mở gì. Ưu tiên phần tử có chữ "tải"
+      // hoặc đúng link "ảnh", nhãn thuần xếp cuối.
       const triggers = Array.from(document.querySelectorAll('div, span, a, button, p, label'))
         .filter(el => visible(el) && !el.closest('#mttq-auto-overlay'))
         .map(el => ({ el, t: (el.textContent || '').replace(/\s+/g, ' ').trim() }))
-        .filter(x => x.t && x.t.length <= 60 && /ảnh\/video đại diện|ảnh đại diện|ảnh bìa|tải ảnh|chọn ảnh|thêm ảnh/i.test(x.t))
-        .sort((a, b) => a.t.length - b.t.length);
+        .filter(x => x.t && x.t.length <= 60 && (/tải ảnh|chọn ảnh|thêm ảnh|ảnh bìa/i.test(x.t) || x.t === 'ảnh'))
+        .sort((a, b) => {
+          const score = (x) => (x.t === 'ảnh' ? 0 : /tải/i.test(x.t) ? 1 : 2) * 1000 + x.t.length;
+          return score(a) - score(b);
+        });
       for (const x of triggers.slice(0, 3)) {
         realClick(x.el);
         await log('Form chưa có ô chọn file — đã bấm vùng bìa (“' + x.t.slice(0, 50) + '”), chờ ô file/panel hiện ra…');
@@ -677,6 +684,13 @@
       if (titleEl) titleEl.textContent = 'Zalo OA – BÀI ĐANG LÀ NHÁP';
       await log('Bài đã được lưu nhưng đang ở trạng thái NHÁP — cú bấm Xuất bản chưa hoàn tất. Anh mở bài trong danh sách và bấm Xuất bản tay giúp em lần này; em đã gắn chẩn đoán ở khâu đăng trong bản sau để sửa tận gốc.');
     } else {
+      // Danh sách articlev2 có thể đổi chữ trạng thái — ghi lại các đoạn chữ ngắn trên
+      // trang để rà log biết trạng thái nay ghi thế nào (v2.44.2).
+      const texts = Array.from(document.querySelectorAll('div, span, p, a, button, li, td'))
+        .filter(el => visible(el) && !el.closest('#mttq-auto-overlay'))
+        .map(el => (el.textContent || '').replace(/\s+/g, ' ').trim())
+        .filter(t => t && t.length <= 40);
+      await log('⚠ Chẩn đoán danh sách Zalo tại ' + location.href + ' — chữ đang hiện: ' + Array.from(new Set(texts)).slice(0, 40).join(' | '));
       await targetDone({ ok: false, reason: 'unverified' });
       await log('Đã bấm đăng nhưng chưa thấy bài trong danh sách sau khi chờ — anh mở trang Quản lý bài viết Zalo OA kiểm tra giúp em.');
     }
