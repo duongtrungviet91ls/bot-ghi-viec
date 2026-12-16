@@ -233,16 +233,16 @@ morningBriefingTick(new Date(2026, 10, 16, 9, 0)).then(() => {
   assert.strictEqual(WD({ nowMs: T0, jobAtMs: T0 - 15 * 60e3, lastPollAt: 0, lastLaunchAt: 0, chromeRunning: true, warned: true }), 'none');          // đã cảnh báo rồi → thôi
 
   // --- Tự cập nhật (v3.6) ---
-  assert.strictEqual(BOT_VERSION, '3.14.2');
+  assert.strictEqual(BOT_VERSION, '3.14.3');
   // Giám sát mạng (v3.14.2): chỉ ghi khi đổi trạng thái, báo chủ bot khi mất >= 2 phút
   {
     const { netTransition } = require('./bot.js');
     let r = netTransition({ online: true, offlineSince: null, reported: false }, true, new Date('2026-12-16T10:00:00'));
     assert.strictEqual(r.log, null); // không đổi -> không ghi
     r = netTransition({ online: true, offlineSince: null, reported: false }, false, new Date('2026-12-16T10:05:00'));
-    assert.ok(/OFFLINE/.test(r.log) && r.report === null);
+    assert.ok(/NO_INTERNET/.test(r.log) && r.report === null);
     r = netTransition(r.state, true, new Date('2026-12-16T10:20:00'));
-    assert.ok(/mất mạng 10:05–10:20 \(15 phút\)/.test(r.report));
+    assert.ok(/mất mạng 10:05–10:20 \(15 phút\)/.test(r.report) && /Nguyên nhân dự đoán/.test(r.report));
     r = netTransition({ online: false, offlineSince: new Date('2026-12-16T10:05:00').toISOString(), reported: false }, true, new Date('2026-12-16T10:06:00'));
     assert.strictEqual(r.report, null); // chớp < 2 phút chỉ ghi nhật ký
     assert.strictEqual(parseCommand('bot, nhật ký mạng', new Date()).type, 'netlog');

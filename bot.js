@@ -58,7 +58,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const BOT_VERSION = '3.14.2';
+const BOT_VERSION = '3.14.3';
 
 // ============================== CẤU HÌNH ==============================
 const CONFIG = {
@@ -2545,6 +2545,15 @@ async function reminderTick() {
 // 2 phút trở lên, khi có lại bot nhắn báo chủ bot một lần duy nhất mỗi đợt.
 // Trạng thái lưu data/net-state.json để bot khởi động lại giữa đợt mất mạng
 // vẫn báo được khi mạng trở lại (không báo trùng).
+const netMod = require('net');
+const osMod = require('os');
+const dnsMod = require('dns');
+const NET_CAUSE = {
+  NO_LINK: 'mất kết nối tại máy (cáp/Wi-Fi)',
+  NO_GATEWAY: 'mạng nội bộ cơ quan (switch/router/phòng máy)',
+  NO_INTERNET: 'đường truyền Internet/ISP hoặc tường lửa cơ quan chặn ra ngoài',
+  DNS_FAIL: 'lỗi DNS',
+};
 const netLogFile = path.join(CONFIG.dataDir, 'net-log.txt');
 const netStateFile = path.join(CONFIG.dataDir, 'net-state.json');
 let netState = loadJson(netStateFile, null); // { online: bool|null, offlineSince: ISO|null, reported: bool }
@@ -2569,52 +2578,89 @@ function ownerChatId() {
 }
 // Máy trạng thái thuần (kiểm thử được): nhận trạng thái cũ + kết quả kiểm tra,
 // trả trạng thái mới, dòng nhật ký (nếu đổi) và tin báo chủ bot (nếu đủ ngưỡng).
-function netTransition(prev, online, now) {
-  const st = { online: prev.online, offlineSince: prev.offlineSince, reported: prev.reported };
+function netTransition(prev, online, now, cls, evidence) {
+  cls = cls || (online ? 'ONLINE' : 'NO_INTERNET');
+  const st = { online: prev.online, offlineSince: prev.offlineSince, reported: prev.reported,
+    causeCounts: Object.assign({}, prev.causeCounts || {}) };
+  if (!online) st.causeCounts[cls] = (st.causeCounts[cls] || 0) + 1;
+  const worstCause = () => {
+    let best = 'NO_INTERNET', n = -1;
+    for (const k of Object.keys(st.causeCounts)) if (st.causeCounts[k] > n) { n = st.causeCounts[k]; best = k; }
+    return NET_CAUSE[best] || best;
+  };
   let log = null, report = null;
   if (prev.online === null || prev.online === undefined) {
-    log = `${netStamp(now)} | ${online ? 'ONLINE' : 'OFFLINE'} | KHỞI ĐỘNG`;
+    log = `${netStamp(now)} | ${cls} | ${evidence || '-'} | KHỞI ĐỘNG`;
     st.online = online;
     if (!online && !st.offlineSince) st.offlineSince = now.toISOString();
     if (online && st.offlineSince && !st.reported) {
       const from = new Date(st.offlineSince);
       const mins = (now - from) / 60000;
-      if (mins >= 2) report = `🌐 Máy vừa mất mạng ${pad(from.getHours())}:${pad(from.getMinutes())}–${pad(now.getHours())}:${pad(now.getMinutes())} (${Math.round(mins)} phút), nay đã có mạng lại.`;
-      st.offlineSince = null; st.reported = false;
+      if (mins >= 2) report = `🌐 Máy vừa mất mạng ${pad(from.getHours())}:${pad(from.getMinutes())}–${pad(now.getHours())}:${pad(now.getMinutes())} (${Math.round(mins)} phút), nay đã có mạng lại.\nNguyên nhân dự đoán: ${worstCause()}.`;
+      st.offlineSince = null; st.reported = false; st.causeCounts = {};
     }
     return { state: st, log, report };
   }
   if (online === prev.online) return { state: st, log, report };
-  log = `${netStamp(now)} | ${online ? 'ONLINE' : 'OFFLINE'}`;
+  log = `${netStamp(now)} | ${cls} | ${evidence || '-'} | Dự đoán: ${online ? 'mạng tốt' : (NET_CAUSE[cls] || cls)}`;
   st.online = online;
   if (!online) { st.offlineSince = now.toISOString(); st.reported = false; }
   else if (st.offlineSince) {
     const from = new Date(st.offlineSince);
     const mins = (now - from) / 60000;
-    log += ` | Mất mạng ${pad(from.getHours())}:${pad(from.getMinutes())}–${pad(now.getHours())}:${pad(now.getMinutes())} (${Math.round(mins)} phút)`;
+    log += ` | Mất mạng ${pad(from.getHours())}:${pad(from.getMinutes())}–${pad(now.getHours())}:${pad(now.getMinutes())} (${Math.round(mins)} phút) | Nguyên nhân dự đoán: ${worstCause()}`;
     if (mins >= 2 && !st.reported) {
-      report = `🌐 Máy vừa mất mạng ${pad(from.getHours())}:${pad(from.getMinutes())}–${pad(now.getHours())}:${pad(now.getMinutes())} (${Math.round(mins)} phút), nay đã có mạng lại.`;
+      report = `🌐 Máy vừa mất mạng ${pad(from.getHours())}:${pad(from.getMinutes())}–${pad(now.getHours())}:${pad(now.getMinutes())} (${Math.round(mins)} phút), nay đã có mạng lại.\nNguyên nhân dự đoán: ${worstCause()}.`;
       st.reported = true;
     }
-    st.offlineSince = null;
+    st.offlineSince = null; st.causeCounts = {};
   }
   return { state: st, log, report };
 }
+function tcpProbe(host, port, timeoutMs) {
+  return new Promise((resolve) => {
+    const sock = netMod.connect({ host, port });
+    const done = (ok) => { try { sock.destroy(); } catch {} resolve(ok); };
+    sock.setTimeout(timeoutMs || 2500);
+    sock.once('connect', () => done(true));
+    sock.once('timeout', () => done(false));
+    sock.once('error', () => done(false));
+  });
+}
+// Thang chan doan phia bot: card/IP -> Internet (TCP 1.1.1.1/8.8.8.8:53) -> DNS -> HTTPS.
+// Gateway ping de widget lam (bot khong lay duoc gateway tin cay tren Windows).
 async function checkConnectivity() {
+  let hasIp = false;
+  try {
+    for (const list of Object.values(osMod.networkInterfaces())) {
+      for (const a of list || []) {
+        if (a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')) hasIp = true;
+      }
+    }
+  } catch {}
+  if (!hasIp) return { online: false, cls: 'NO_LINK', evidence: 'không có IP hợp lệ (cáp/Wi-Fi)' };
+  const tcpOk = (await tcpProbe('1.1.1.1', 53)) || (await tcpProbe('8.8.8.8', 53));
+  if (!tcpOk) return { online: false, cls: 'NO_INTERNET', evidence: 'có IP nhưng không ra được 1.1.1.1/8.8.8.8 (gateway do widget kiểm tra)' };
+  const dnsOk = await new Promise((resolve) => {
+    const t = setTimeout(() => resolve(false), 3000);
+    dnsMod.lookup('mttqlangson.pages.dev', (err) => { clearTimeout(t); resolve(!err); });
+  });
+  if (!dnsOk) return { online: false, cls: 'DNS_FAIL', evidence: 'ra được Internet theo IP nhưng phân giải DNS hỏng' };
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 8000);
   try {
     await fetch('https://mttqlangson.pages.dev/', { method: 'HEAD', signal: ctrl.signal });
-    return true; // có phản hồi HTTP (kể cả lỗi 4xx/5xx) nghĩa là ra được Internet
-  } catch { return false; }
-  finally { clearTimeout(timer); }
+    return { online: true, cls: 'ONLINE', evidence: 'IP/DNS/HTTPS đều tốt' };
+  } catch {
+    return { online: false, cls: 'NO_INTERNET', evidence: 'DNS tốt nhưng HTTPS ra ngoài không được (tường lửa/proxy?)' };
+  } finally { clearTimeout(timer); }
 }
 async function netMonitorTick() {
   if (netChecking) return;
   netChecking = true;
   try {
-    const online = await checkConnectivity();
-    const r = netTransition(netState, online, new Date());
+    const probe = await checkConnectivity();
+    const r = netTransition(netState, probe.online, new Date(), probe.cls, probe.evidence);
     netState = r.state;
     saveNetState();
     if (r.log) { appendNetLog(r.log); console.log('[Mạng]', r.log); }
