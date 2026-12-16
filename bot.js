@@ -58,7 +58,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const BOT_VERSION = '3.14.1';
+const BOT_VERSION = '3.14.2';
 
 // ============================== CẤU HÌNH ==============================
 const CONFIG = {
@@ -369,7 +369,7 @@ function parseAddCommand(rawText, now) {
 // phải có mặt ở đây — thiếu là AI chen vào trả lời thay (đã gặp thật 2026-11-23: lệnh
 // "phiên bản" và "kiểm tra cập nhật" bị thư ký AI trả lời văn hoa thay vì chạy lệnh, v3.7.1 vá).
 function isRuleStrong(cmd) {
-  return ['help', 'list', 'briefing', 'done', 'delete', 'redue', 'remind', 'version', 'update', 'status', 'fx', 'weather', 'news', 'sohan_list', 'sohan_done', 'sohan_move', 'sohan_move_bad', 'sohan_task'].includes(cmd.type) || (cmd.type === 'add' && !!cmd.due) || (cmd.type === 'sohan_add' && !!cmd.dueEpoch);
+  return ['help', 'list', 'briefing', 'done', 'delete', 'redue', 'remind', 'version', 'update', 'status', 'netlog', 'fx', 'weather', 'news', 'sohan_list', 'sohan_done', 'sohan_move', 'sohan_move_bad', 'sohan_task'].includes(cmd.type) || (cmd.type === 'add' && !!cmd.due) || (cmd.type === 'sohan_add' && !!cmd.dueEpoch);
 }
 
 function parseCommandInner(rawText, now) {
@@ -383,6 +383,7 @@ function parseCommandInner(rawText, now) {
   if (/^(phien ban|version|kiem tra phien ban)/.test(f)) return { type: 'version' }; // "kiểm tra phiên bản" là cách nói tự nhiên — nhận thêm từ v3.11 (trước đây rơi xuống AI)
   if (/^(kiem tra cap nhat|cap nhat(\s+(di|bot|len))?$)/.test(f)) return { type: 'update' };
   if (/^(trang thai|status)/.test(f)) return { type: 'status' };
+  if (/^(nhat ky mang|log mang|mang the nao)/.test(f)) return { type: 'netlog' }; // v3.14.2
   // Tra cứu trực tiếp (v3.7): lệnh cứng, không cần khóa AI.
   if (/^(ty gia|ti gia)\b/.test(f)) return { type: 'fx', code: fxCodeOf(f) };
   if ((m = f.match(/^thoi tiet\b\s*(.*)$/))) return { type: 'weather', place: m[1] ? text.slice(text.length - m[1].length).trim() : '' };
@@ -2326,7 +2327,7 @@ const HELP = `Cách dùng Bot Báo việc:
 • Nói tự nhiên (khi bot có AI): cứ nhắn như nói chuyện — “mai 9h nhắc tao họp giao ban”, “ghi việc soạn công văn giao cho chị Lan trước thứ 5”, “tuần này còn việc gì chưa xong?” — bot tự hiểu.
 • Thư ký AI: hỏi kiến thức, tra cứu thông tin (số điện thoại cơ quan, quy định, tin tức…), nhờ soạn thảo/dịch/tóm tắt (dán cả đường link bài viết vào cũng được) — cứ @gọi bot rồi hỏi như hỏi người.
 • Đăng bài lên cổng + Zalo OA (chỉ người có quyền): “đăng bài: <link bài>” — bot chuyển lệnh cho extension trên máy tính đăng hộ, xong báo lại tại đây. Muốn đăng MỘT nơi thì nói rõ: “đăng bài lên cổng: <link>” (chỉ trang TTĐT) hoặc “đăng bài lên zalo: <link>” (chỉ Zalo OA); không nói thì đăng theo lựa chọn đang đặt trong extension. Chat riêng với bot thì chỉ cần gửi mỗi đường link.
-• Nhắc nhanh: “nhắc tao, 2 phút nữa đi ngủ” — bot nhắc đúng giờ hẹn, kể cả ngoài giờ hành chính
+• Nhật ký mạng: “bot, nhật ký mạng” xem 10 dòng mất/có mạng gần nhất; mất mạng từ 2 phút, khi có lại bot tự báo.\n• Nhắc nhanh: “nhắc tao, 2 phút nữa đi ngủ” — bot nhắc đúng giờ hẹn, kể cả ngoài giờ hành chính
 • Ghi việc: “bot, ghi việc: Nộp báo cáo TTND, hạn thứ 6 17h”
 • Việc lặp: “bot, ghi việc lặp: Họp giao ban, thứ 2 hằng tuần 8h” (hoặc “ngày 25 hằng tháng”, “hằng ngày”) — báo xong hoặc qua hạn là bot tự sinh kỳ sau; muốn dừng chuỗi thì xóa việc đang mở của chuỗi đó
 • Đăng bài mà Chrome đang tắt: bot tự mở Chrome dạng thu nhỏ cho extension chạy, anh không phải mở sẵn; lệnh kẹt quá 10 phút bot sẽ nhắn cảnh báo
@@ -2446,6 +2447,7 @@ async function handleMessage(msg) {
     case 'briefing': { const t = briefingText(chatId, now); await send(chatId, t || 'Hôm nay không có việc nào đến hạn, cũng không có việc quá hạn.'); break; }
     case 'version': await send(chatId, `🤖 Bot Mặt trận Lạng Sơn — phiên bản v${BOT_VERSION}.\nBot tự kiểm tra bản mới mỗi 6 giờ và tự cập nhật khi có; cần kiểm tra ngay thì gọi “bot, kiểm tra cập nhật”.`); break;
     case 'status': await send(chatId, `📟 Trạng thái hệ thống đăng bài\n🤖 Bot Mặt trận Lạng Sơn v${BOT_VERSION} — đang chạy.\n` + bridgeStatusText(Date.now())); break;
+    case 'netlog': await send(chatId, netLogText()); break;
     case 'update': checkForUpdate(chatId).catch((e) => console.error('[Cập nhật] Lỗi:', e.message)); checkExtUpdate(true).catch((e) => console.error('[Cập nhật extension] Lỗi:', e.message)); break;
     case 'fx': { const fx = await getFxRates(); await send(chatId, fx ? (fxText(fx, cmd.code) || 'Loại tiền này không có trong bảng tỷ giá Vietcombank hôm nay.') : 'Chưa lấy được tỷ giá từ Vietcombank lúc này — anh thử lại sau ít phút nhé.'); break; }
     case 'weather': { const w = await getWeather(cmd.place || null); await send(chatId, w || (cmd.place ? `Chưa tìm thấy địa điểm “${cmd.place}” hoặc chưa lấy được dữ liệu thời tiết — anh thử tên khác nhé.` : 'Chưa lấy được dữ liệu thời tiết lúc này — anh thử lại sau ít phút nhé.')); break; }
@@ -2537,6 +2539,99 @@ async function reminderTick() {
   if (changed) saveStore();
 }
 
+// ============================== GIÁM SÁT MẠNG (v3.14.2) ==============================
+// Mỗi 60 giây kiểm tra kết nối Internet (HEAD tới nền tảng, chờ tối đa 8 giây).
+// Chỉ ghi nhật ký khi trạng thái THAY ĐỔI vào data/net-log.txt; mất mạng từ
+// 2 phút trở lên, khi có lại bot nhắn báo chủ bot một lần duy nhất mỗi đợt.
+// Trạng thái lưu data/net-state.json để bot khởi động lại giữa đợt mất mạng
+// vẫn báo được khi mạng trở lại (không báo trùng).
+const netLogFile = path.join(CONFIG.dataDir, 'net-log.txt');
+const netStateFile = path.join(CONFIG.dataDir, 'net-state.json');
+let netState = loadJson(netStateFile, null); // { online: bool|null, offlineSince: ISO|null, reported: bool }
+if (!netState || typeof netState !== 'object') netState = { online: null, offlineSince: null, reported: false };
+let netChecking = false;
+function netStamp(d) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function appendNetLog(line) {
+  try {
+    fs.mkdirSync(CONFIG.dataDir, { recursive: true });
+    fs.appendFileSync(netLogFile, line + '\r\n', 'utf8');
+    const lines = fs.readFileSync(netLogFile, 'utf8').split(/\r?\n/).filter(Boolean);
+    if (lines.length > 1000) fs.writeFileSync(netLogFile, lines.slice(-1000).join('\r\n') + '\r\n', 'utf8');
+  } catch (e) { console.error('[Mạng] Ghi nhật ký lỗi:', e.message); }
+}
+function saveNetState() { try { saveJson(netStateFile, netState); } catch {} }
+function ownerChatId() {
+  const id = (store.posters && store.posters[0]) || null;
+  if (id) return (store.users[id] && store.users[id].privateChatId) || id;
+  return Object.keys(store.chats || {})[0] || null;
+}
+// Máy trạng thái thuần (kiểm thử được): nhận trạng thái cũ + kết quả kiểm tra,
+// trả trạng thái mới, dòng nhật ký (nếu đổi) và tin báo chủ bot (nếu đủ ngưỡng).
+function netTransition(prev, online, now) {
+  const st = { online: prev.online, offlineSince: prev.offlineSince, reported: prev.reported };
+  let log = null, report = null;
+  if (prev.online === null || prev.online === undefined) {
+    log = `${netStamp(now)} | ${online ? 'ONLINE' : 'OFFLINE'} | KHỞI ĐỘNG`;
+    st.online = online;
+    if (!online && !st.offlineSince) st.offlineSince = now.toISOString();
+    if (online && st.offlineSince && !st.reported) {
+      const from = new Date(st.offlineSince);
+      const mins = (now - from) / 60000;
+      if (mins >= 2) report = `🌐 Máy vừa mất mạng ${pad(from.getHours())}:${pad(from.getMinutes())}–${pad(now.getHours())}:${pad(now.getMinutes())} (${Math.round(mins)} phút), nay đã có mạng lại.`;
+      st.offlineSince = null; st.reported = false;
+    }
+    return { state: st, log, report };
+  }
+  if (online === prev.online) return { state: st, log, report };
+  log = `${netStamp(now)} | ${online ? 'ONLINE' : 'OFFLINE'}`;
+  st.online = online;
+  if (!online) { st.offlineSince = now.toISOString(); st.reported = false; }
+  else if (st.offlineSince) {
+    const from = new Date(st.offlineSince);
+    const mins = (now - from) / 60000;
+    log += ` | Mất mạng ${pad(from.getHours())}:${pad(from.getMinutes())}–${pad(now.getHours())}:${pad(now.getMinutes())} (${Math.round(mins)} phút)`;
+    if (mins >= 2 && !st.reported) {
+      report = `🌐 Máy vừa mất mạng ${pad(from.getHours())}:${pad(from.getMinutes())}–${pad(now.getHours())}:${pad(now.getMinutes())} (${Math.round(mins)} phút), nay đã có mạng lại.`;
+      st.reported = true;
+    }
+    st.offlineSince = null;
+  }
+  return { state: st, log, report };
+}
+async function checkConnectivity() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    await fetch('https://mttqlangson.pages.dev/', { method: 'HEAD', signal: ctrl.signal });
+    return true; // có phản hồi HTTP (kể cả lỗi 4xx/5xx) nghĩa là ra được Internet
+  } catch { return false; }
+  finally { clearTimeout(timer); }
+}
+async function netMonitorTick() {
+  if (netChecking) return;
+  netChecking = true;
+  try {
+    const online = await checkConnectivity();
+    const r = netTransition(netState, online, new Date());
+    netState = r.state;
+    saveNetState();
+    if (r.log) { appendNetLog(r.log); console.log('[Mạng]', r.log); }
+    if (r.report) {
+      const target = ownerChatId();
+      if (target) await send(target, r.report).catch((e) => console.error('[Mạng] Báo chủ bot lỗi:', e.message));
+    }
+  } catch (e) { console.error('[Mạng] Kiểm tra lỗi:', e.message); }
+  finally { netChecking = false; }
+}
+function netLogText() {
+  let lines = [];
+  try { lines = fs.readFileSync(netLogFile, 'utf8').split(/\r?\n/).filter(Boolean); } catch {}
+  if (!lines.length) return '🌐 Nhật ký mạng còn trống — bot chưa ghi nhận lần mất/có mạng nào.';
+  return '🌐 Nhật ký mạng (10 dòng gần nhất):\n' + lines.slice(-10).join('\n');
+}
+
 // ============================== CHẠY CHÍNH ==============================
 async function main() {
   writeUpdateState('booting'); // Trình cập nhật (updater.js) theo dõi file này để biết bot mới đã lên hay chưa.
@@ -2577,6 +2672,7 @@ async function main() {
   checkForUpdate(null).catch((e) => console.error('[Cập nhật] Lỗi:', e.message));
   checkExtUpdate(false).catch((e) => console.error('[Cập nhật extension] Lỗi:', e.message)); // v3.9: kiểm tra bản extension ngay khi khởi động
   setTimeout(() => { writeUpdateState('ok'); notifyUpdateOutcome().catch((e) => console.error('[Cập nhật] Báo kết quả lỗi:', e.message)); }, CONFIG.updateOkDelayMs);
+  netMonitorTick().catch(() => {}); setInterval(() => netMonitorTick().catch((e) => console.error('netMonitorTick:', e.message)), 60 * 1000);
   setInterval(() => reminderTick().catch((e) => console.error('reminderTick:', e.message)), CONFIG.reminderTickMs);
   console.log('Đang nghe tin nhắn (long polling)… Nhấn Ctrl+C để dừng.');
   for (;;) {
@@ -2609,4 +2705,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(e); process.exit(1); });
-module.exports = { foldVN, parseDeadline, parseCommand, parseAddCommand, parseSohanDeadline, parseSohanAdd, extractHashtags, matchSohanItems, sohanMilestones, chooseSohanReminders, fmtSohanDue, vnDateStr, vnDayDiff, sohanListText, sohanBriefingSection, setSohanCache, loadSohanConfig, setSohanTestDeps, sohanGetOpen, sohanCreate, sohanDone, sohanMove, sohanReminded, sohanReminderTick, isOffice, prevOfficeTime, nextOfficeTime, planReminders, extractUpdates, normName, findUserByName, isStartCommand, parseAiJson, stripHtml, parseBingResults, parseDdgResults, parseGoogleNews, parsePostCommand, findSharedLink, briefingText, morningBriefingTick, detectRecur, advanceDue, watchdogDecision, BOT_VERSION, cmpVersion, validManifest, sha256hex, isFailedVersion, handleViaAI, parseFxXml, fxText, fxCodeOf, wmoText, weatherText, parseNewsItems, newsText, isLookupQuestion, isRuleStrong, enqueueChatWork, store, CONFIG };
+module.exports = { foldVN, parseDeadline, parseCommand, parseAddCommand, parseSohanDeadline, parseSohanAdd, extractHashtags, matchSohanItems, sohanMilestones, chooseSohanReminders, fmtSohanDue, vnDateStr, vnDayDiff, sohanListText, sohanBriefingSection, setSohanCache, loadSohanConfig, setSohanTestDeps, sohanGetOpen, sohanCreate, sohanDone, sohanMove, sohanReminded, sohanReminderTick, isOffice, prevOfficeTime, nextOfficeTime, planReminders, extractUpdates, normName, findUserByName, isStartCommand, parseAiJson, stripHtml, parseBingResults, parseDdgResults, parseGoogleNews, parsePostCommand, findSharedLink, briefingText, morningBriefingTick, detectRecur, advanceDue, watchdogDecision, BOT_VERSION, cmpVersion, validManifest, sha256hex, isFailedVersion, handleViaAI, parseFxXml, fxText, fxCodeOf, wmoText, weatherText, parseNewsItems, newsText, isLookupQuestion, isRuleStrong, enqueueChatWork, netTransition, netLogText, store, CONFIG };
